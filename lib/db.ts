@@ -4,6 +4,7 @@ import type { CashFlow, Lot, Match, Sale } from "./ledger";
 import type { BuiltPosition } from "./ledger";
 import type { ParsedEvent } from "./parse";
 import type { PoolMeta } from "./price";
+import type { LedgerCheck } from "./reconcile";
 
 type Sql = postgres.Sql;
 type Tx = postgres.TransactionSql;
@@ -216,6 +217,9 @@ async function clearHistoryTables(tx: Tx) {
   await tx`delete from transactions`;
   await tx`delete from sync_years`;
   await tx`delete from position_costs`;
+  // cost_overrides stay: they are typed by hand and keyed by position, so another wallet never reads them.
+  const [checks] = await tx<Row[]>`select to_regclass('ledger_checks') is not null as present`;
+  if (checks?.present) await tx`delete from ledger_checks`;
 }
 
 export async function clearHistory() {
@@ -623,6 +627,62 @@ export async function loadCosts() {
     costs.set(String(row.nft_mint), big(row.cost));
   }
   return costs;
+}
+
+/** Runs a query on a table that ledger.sql adds later; null means that file has not been run yet. */
+async function ifTableExists<T>(table: string, run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    if ((error as { code?: string }).code !== "42P01") throw error;
+    console.error(`[ledger] ${table} does not exist. Run supabase/migrations/ledger.sql.`);
+    return null;
+  }
+}
+
+/** Costs set by hand, in micro USDC, for a position's total deposits. */
+export async function loadCostOverrides() {
+  const costs = new Map<string, bigint>();
+  const rows = await ifTableExists("cost_overrides", async () => await getSql()<Row[]>`select nft_mint, cost from cost_overrides`);
+  for (const row of rows ?? []) costs.set(String(row.nft_mint), requiredBig(row.cost, `cost_overrides ${String(row.nft_mint)}.cost`, row));
+  return costs;
+}
+
+export async function saveChecks(checks: LedgerCheck[]) {
+  await ifTableExists("ledger_checks", async () => {
+    await getSql().begin(async (tx) => {
+      await lockRebuild(tx);
+      await tx`delete from ledger_checks`;
+      const rows = checks.map((check) => ({
+        kind: check.kind,
+        mint: check.mint,
+        symbol: check.symbol,
+        decimals: check.decimals,
+        signature: check.signature,
+        block_time: check.blockTime,
+        expected: check.expected.toString(),
+        actual: check.actual.toString(),
+      }));
+      await insertChunks(rows, Object.keys(rows[0] ?? {}), async (slice) => {
+        await tx`insert into ledger_checks ${tx(slice, "kind", "mint", "symbol", "decimals", "signature", "block_time", "expected", "actual")}`;
+      });
+    });
+  });
+}
+
+/** Null when the table is missing, so the page can say the check did not run. */
+export async function loadChecks(): Promise<LedgerCheck[] | null> {
+  const rows = await ifTableExists("ledger_checks", async () => await getSql()<Row[]>`select * from ledger_checks order by block_time nulls first, id`);
+  return rows?.map((row) => ({
+    kind: row.kind === "holding" ? "holding" : "transaction",
+    mint: String(row.mint),
+    symbol: row.symbol == null ? null : String(row.symbol),
+    decimals: requiredInteger(row.decimals),
+    signature: row.signature == null ? null : String(row.signature),
+    blockTime: integer(row.block_time),
+    expected: requiredBig(row.expected, "ledger_checks.expected", row),
+    actual: requiredBig(row.actual, "ledger_checks.actual", row),
+  })) ?? null;
 }
 
 export async function upsertLivePosition(row: {

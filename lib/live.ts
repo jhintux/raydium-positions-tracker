@@ -13,18 +13,20 @@ export async function heldPositionMints(wallet: string) {
   const connection = rpcConnection();
   const owner = new PublicKey(wallet);
   const mints: string[] = [];
+  const balances = new Map<string, bigint>();
   for (const programId of [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]) {
     const accounts = await connection.getParsedTokenAccountsByOwner(owner, { programId: new PublicKey(programId) });
     for (const account of accounts.value) {
       const info = account.account.data.parsed.info as { mint?: string; tokenAmount?: { amount?: string; decimals?: number } };
+      if (info.mint) balances.set(info.mint, (balances.get(info.mint) ?? 0n) + BigInt(info.tokenAmount?.amount ?? "0"));
       if (info.tokenAmount?.amount === "1" && info.tokenAmount.decimals === 0 && info.mint) mints.push(info.mint);
     }
   }
-  return { connection, mints };
+  return { connection, mints, balances };
 }
 
 export async function refreshOpenPositions(wallet: string) {
-  const { connection, mints } = await heldPositionMints(wallet);
+  const { connection, mints, balances } = await heldPositionMints(wallet);
   const programId = CLMM_PROGRAM_ID instanceof PublicKey ? CLMM_PROGRAM_ID : new PublicKey(String(CLMM_PROGRAM_ID));
   const pdas = mints.map((mint) => getPdaPersonalPositionAddress(programId, new PublicKey(mint)).publicKey);
   const positions: {
@@ -87,5 +89,5 @@ export async function refreshOpenPositions(wallet: string) {
       inRange,
     });
   }
-  return { heldMints: mints, pools: [...pools.values()] };
+  return { heldMints: mints, balances, pools: [...pools.values()] };
 }

@@ -1,0 +1,94 @@
+import { USDC_MINT, WSOL_MINT } from "./constants";
+import type { Lot } from "./ledger";
+import type { ParsedEvent } from "./parse";
+import { usdcMicro, type PoolMeta } from "./price";
+
+/** A place where the ledger and the wallet disagree. Amounts are raw token units. */
+export type LedgerCheck = {
+  kind: "transaction" | "holding";
+  mint: string;
+  symbol: string | null;
+  decimals: number;
+  signature: string | null;
+  blockTime: number | null;
+  expected: bigint;
+  actual: bigint;
+};
+
+type Group = {
+  signature: string;
+  blockTime: number;
+  events: ParsedEvent[];
+  deltas: { mint: string; delta: bigint; decimals: number }[];
+};
+
+const DUST_MICRO = 1_000_000n;
+
+/**
+ * Position transactions whose recorded amounts do not explain the wallet's change. A swap in the same
+ * transaction does: stock and USDC then move in opposite directions. Wrapped SOL is skipped because
+ * wallets unwrap it into native SOL, which token balances do not show.
+ */
+export function unexplainedTransactions(groups: Group[], pools: Map<string, PoolMeta>): LedgerCheck[] {
+  const checks: LedgerCheck[] = [];
+  for (const group of groups) {
+    if (group.events.length === 0) continue;
+    const expected = new Map<string, bigint>();
+    for (const event of group.events) {
+      const pool = event.poolId ? pools.get(event.poolId) : undefined;
+      const sign = event.kind === "open" || event.kind === "add" ? -1n : 1n;
+      for (const [mint, amount] of [
+        [event.mint0 ?? pool?.mint0, event.amount0 + event.fee0],
+        [event.mint1 ?? pool?.mint1, event.amount1 + event.fee1],
+      ] as const) {
+        if (mint && mint !== WSOL_MINT) expected.set(mint, (expected.get(mint) ?? 0n) + sign * amount);
+      }
+    }
+    const actual = new Map(group.deltas.map((row) => [row.mint, row]));
+    const gaps = [...expected].map(([mint, want]) => ({ mint, want, got: actual.get(mint)?.delta ?? 0n })).filter((row) => row.want !== row.got);
+    const usdc = (actual.get(USDC_MINT)?.delta ?? 0n) - (expected.get(USDC_MINT) ?? 0n);
+    const stock = gaps.filter((row) => row.mint !== USDC_MINT);
+    const swapped = usdc !== 0n && stock.length > 0 && stock.every((row) => row.got > row.want !== usdc > 0n);
+    if (swapped) continue;
+    for (const gap of gaps) {
+      checks.push({
+        kind: "transaction",
+        mint: gap.mint,
+        ...describe(gap.mint, pools),
+        signature: group.signature,
+        blockTime: group.blockTime,
+        expected: gap.want,
+        actual: gap.got,
+      });
+    }
+  }
+  return checks;
+}
+
+/**
+ * Stock the ledger still counts but the wallet no longer has, because it left without a USDC sale.
+ * The wallet holding more than the ledger is fine: that stock never came from a position.
+ */
+export function missingHoldings(lots: Lot[], balances: Map<string, bigint>, pools: Map<string, PoolMeta>): LedgerCheck[] {
+  const held = new Map<string, bigint>();
+  for (const lot of lots) {
+    if (lot.mint !== WSOL_MINT) held.set(lot.mint, (held.get(lot.mint) ?? 0n) + lot.remaining);
+  }
+  const checks: LedgerCheck[] = [];
+  for (const [mint, expected] of held) {
+    const actual = balances.get(mint) ?? 0n;
+    if (expected <= actual) continue;
+    const value = [...pools.values()].map((pool) => usdcMicro(pool, mint, expected - actual, pool.sqrtPriceX64)).find((micro) => micro != null);
+    if (value != null && value < DUST_MICRO) continue;
+    checks.push({ kind: "holding", mint, ...describe(mint, pools), signature: null, blockTime: null, expected, actual });
+  }
+  return checks;
+}
+
+function describe(mint: string, pools: Map<string, PoolMeta>) {
+  for (const pool of pools.values()) {
+    if (pool.mint0 === mint) return { symbol: pool.symbol0, decimals: pool.decimals0 ?? 0 };
+    if (pool.mint1 === mint) return { symbol: pool.symbol1, decimals: pool.decimals1 ?? 0 };
+  }
+  return { symbol: null, decimals: 0 };
+}
