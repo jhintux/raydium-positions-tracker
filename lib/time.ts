@@ -63,3 +63,15 @@ export function formatDay(unixSeconds: number) {
     year: "numeric",
   }).format(new Date(unixSeconds * 1000));
 }
+
+const SYNC_EVERY_MS = 10 * 60_000;
+const YEAR_SETTLE_MS = 60 * 60_000;
+
+export function syncIsDue(updatedAtMs: number, nowMs: number, closePending: boolean) {
+  return closePending || nowMs - updatedAtMs >= SYNC_EVERY_MS;
+}
+
+/** A year is complete only if its last sync ran after it ended, with time for the last blocks to finalize. */
+export function yearIsFinal(year: number, updatedAtMs: number) {
+  return updatedAtMs >= new Date(year + 1, 0, 1).getTime() + YEAR_SETTLE_MS;
+}

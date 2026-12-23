@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Money } from "@/components/money";
+import type { PositionStatus } from "@/lib/closing";
 import { PositionCard, type CardPosition } from "@/components/position-card";
 
 export type PositionWire = {
@@ -10,7 +11,7 @@ export type PositionWire = {
   poolId: string | null;
   mint0: string | null;
   mint1: string | null;
-  status: "open" | "closed";
+  status: PositionStatus;
   inRange: boolean | null;
   opened: string;
   daysLabel: string;

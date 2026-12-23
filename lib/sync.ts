@@ -20,22 +20,25 @@ import { refreshOpenPositions } from "./live";
 import { parseTransaction, type ParsedEvent } from "./parse";
 import { fetchPoolAccounts, fetchPoolNames, mergePool, rpcConnection } from "./pools";
 import type { PoolMeta } from "./price";
-import { yearWindow } from "./time";
+import { syncIsDue, yearIsFinal, yearWindow } from "./time";
 
-export async function syncYear(year: number) {
+export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boolean } = {}) {
   const settings = await getSettings();
   if (!settings.wallet) throw new Error("Add a wallet in Settings first.");
   solanaRpcUrl();
   const now = new Date();
   if (year > now.getFullYear()) throw new Error("That year has not started.");
   const existing = await getSyncYear(year);
-  if (existing && year < now.getFullYear()) {
+  if (existing && year < now.getFullYear() && yearIsFinal(year, existing.updatedAt)) {
     return { year, fetched: 0, stored: existing.txCount, message: `${year} is already saved.` };
   }
 
   console.info(`[sync] ${year} starting`, { newestStored: existing?.newestBlockTime ?? null });
   const rows = await fetchYear(settings.wallet, year, existing?.newestBlockTime ?? null);
   console.info(`[sync] ${year} fetched ${rows.length} transactions`);
+  const window = yearWindow(year, now);
+  const yearEnd = Math.floor(new Date(year + 1, 0, 1).getTime() / 1000);
+  const storedBefore = await countTransactions(window.gte, yearEnd);
   let newest = existing?.newestBlockTime ?? null;
   for (const row of rows) {
     const signature = row.signature ?? row.transaction?.signatures?.[0];
@@ -51,11 +54,15 @@ export async function syncYear(year: number) {
     if (newest == null || row.blockTime > newest) newest = row.blockTime;
   }
 
-  const window = yearWindow(year, now);
-  const yearEnd = Math.floor(new Date(year + 1, 0, 1).getTime() / 1000);
   const stored = await countTransactions(window.gte, yearEnd);
-  await markYear(year, newest, stored);
+  // existing.txCount is what the last finished rebuild covered; a mismatch means that rebuild never completed.
+  if (options.rebuildOnlyIfNew && stored === storedBefore && stored === existing?.txCount) {
+    await markYear(year, newest, stored);
+    return { year, fetched: rows.length, stored, message: `${year} is up to date.` };
+  }
+  // Marked only after the rebuild, so a failed rebuild is retried by the next sync.
   const rebuilt = await rebuild(settings.wallet);
+  await markYear(year, newest, stored);
   const message = rows.length === 0
     ? `${year} is up to date. ${rebuilt}`
     : `Saved ${rows.length.toLocaleString("en-US")} transactions for ${year}. ${rebuilt}`;
@@ -142,30 +149,51 @@ function emptyPool(id: string): PoolMeta {
   };
 }
 
-let pricesRefresh: Promise<void> | null = null;
+let refresh: Promise<void> | null = null;
+let lastFailure = 0;
 
-export function refreshPricesInBackground() {
-  if (pricesRefresh) return;
-  pricesRefresh = refreshPricesIfStale().finally(() => {
-    pricesRefresh = null;
-  });
+/** Refreshes prices, then fetches new history when it is stale or a position vanished without a saved close. */
+export function refreshInBackground() {
+  refresh ??= refreshPricesIfStale()
+    .then((newlyPending) => syncHistoryIfStale(newlyPending > 0))
+    .catch((error: unknown) => {
+      lastFailure = Date.now();
+      console.error("[sync] background refresh failed", error);
+    })
+    .finally(() => {
+      refresh = null;
+    });
+  return refresh;
+}
+
+async function syncHistoryIfStale(closePending: boolean) {
+  const nowMs = Date.now();
+  if (!process.env.SOLANA_RPC_URL?.trim() || nowMs - lastFailure < 60_000) return;
+  const current = new Date(nowMs).getFullYear();
+  for (const year of [current - 1, current]) {
+    const saved = await getSyncYear(year);
+    if (!saved) continue;
+    const due = year < current ? !yearIsFinal(year, saved.updatedAt) : syncIsDue(saved.updatedAt, nowMs, closePending);
+    if (due) await syncYear(year, { rebuildOnlyIfNew: true });
+  }
 }
 
 export async function refreshPricesIfStale() {
   const settings = await getSettings();
-  if (!settings.wallet || !process.env.SOLANA_RPC_URL?.trim()) return;
+  if (!settings.wallet || !process.env.SOLANA_RPC_URL?.trim()) return 0;
   const open = await countOpenPositions();
-  if (open === 0) return;
+  if (open === 0) return 0;
   const fresh = await countFreshOpenPositions(Date.now() - 60_000);
-  if (fresh === open) return;
+  if (fresh === open) return 0;
   const stale = await loadPools();
   try {
     const live = await withTimeout(refreshOpenPositions(settings.wallet), 20_000, "Live position read timed out.");
     const names = await withTimeout(fetchPoolNames(live.pools.map((pool) => pool.id)), 20_000, "Pool name read timed out.");
     await savePools(live.pools.map((pool) => mergePool(pool.id, pool, names.get(pool.id), stale.get(pool.id))));
-    await markMissingClosed(live.heldMints);
+    return await markMissingClosed(live.heldMints);
   } catch (error) {
     console.error("[sync] stale price refresh failed", error);
+    return 0;
   }
 }
 

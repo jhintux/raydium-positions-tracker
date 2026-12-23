@@ -1,4 +1,5 @@
 import postgres from "postgres";
+import { readStatus, settleMissing, type CloseEvidence, type PositionStatus, type StatusRow } from "./closing";
 import type { CashFlow, Lot, Match, Sale } from "./ledger";
 import type { BuiltPosition } from "./ledger";
 import type { ParsedEvent } from "./parse";
@@ -331,6 +332,11 @@ export async function loadPools() {
   return pools;
 }
 
+/** Background syncs can overlap a manual one; rebuilds must replace the derived tables one at a time. */
+async function lockRebuild(tx: Tx) {
+  await tx`select pg_advisory_xact_lock(${72_011})`;
+}
+
 export async function replaceDerived(input: {
   events: ParsedEvent[];
   lots: Lot[];
@@ -341,11 +347,14 @@ export async function replaceDerived(input: {
 }) {
   const sql = getSql();
   await sql.begin(async (tx) => {
+    await lockRebuild(tx);
     await tx`delete from sale_matches`;
     await tx`delete from sales`;
     await tx`delete from lots`;
     await tx`delete from cash_flows`;
     await tx`delete from events`;
+    // Left by an old parser bug that filed another program's event under the wallet address.
+    await tx`delete from positions where nft_mint = (select wallet from settings where id = 1)`;
     const eventRows = input.events.map((event) => ({
       signature: event.signature,
       slot: event.slot,
@@ -479,7 +488,7 @@ export type PositionRecord = {
   tickUpper: number | null;
   openedAt: number | null;
   closedAt: number | null;
-  status: "open" | "closed";
+  status: PositionStatus;
   liquidity: bigint;
   amount0: bigint | null;
   amount1: bigint | null;
@@ -582,7 +591,7 @@ export async function loadFacts() {
       tickUpper: integer(row.tick_upper),
       openedAt: integer(row.opened_at),
       closedAt: integer(row.closed_at),
-      status: String(row.status) === "closed" ? "closed" : "open",
+      status: readStatus(row.status),
       liquidity: requiredBig(liquidity ?? "0", `positions ${String(row.nft_mint ?? "?")}.liquidity`, row),
       amount0: big(row.amount0),
       amount1: big(row.amount1),
@@ -598,6 +607,7 @@ export async function loadFacts() {
 export async function positionCosts(positions: BuiltPosition[]) {
   const sql = getSql();
   await sql.begin(async (tx) => {
+    await lockRebuild(tx);
     await tx`delete from position_costs`;
     const rows = positions.map((position) => ({ nft_mint: position.nftMint, cost: text(position.cost) }));
     await insertChunks(rows, ["nft_mint", "cost"], async (slice) => {
@@ -654,22 +664,45 @@ export async function upsertLivePosition(row: {
   `;
 }
 
+/** Settles positions whose NFT is gone. Returns how many were newly found without a saved close. */
 export async function markMissingClosed(openNfts: string[]) {
   const sql = getSql();
-  const rows = await sql<Row[]>`select nft_mint, closed_at from positions where status = 'open'`;
-  const open = new Set(openNfts);
-  const nowSec = Math.floor(Date.now() / 1000);
-  const now = Date.now();
-  for (const row of rows) {
+  const positionRows = await sql<Row[]>`select nft_mint, status, closed_at from positions`;
+  const rows: StatusRow[] = positionRows.map((row) => ({
+    nftMint: String(row.nft_mint),
+    status: readStatus(row.status),
+    closedAt: integer(row.closed_at),
+  }));
+  const events = new Map<string, CloseEvidence[]>();
+  const eventRows = await sql<Row[]>`
+    select nft_mint, kind, liquidity, block_time from events
+    where kind in ('open', 'add', 'remove', 'close')
+    order by block_time, slot, tx_index, event_index
+  `;
+  for (const row of eventRows) {
     const nft = String(row.nft_mint);
-    if (open.has(nft)) continue;
-    const closedAt = integer(row.closed_at) ?? nowSec;
-    await sql`
-      update positions
-      set status = 'closed', closed_at = ${closedAt}, amount0 = '0', amount1 = '0', liquidity = '0', in_range = false, updated_at = ${now}
-      where nft_mint = ${nft}
-    `;
+    const list = events.get(nft) ?? [];
+    list.push({ kind: String(row.kind), liquidity: requiredBig(row.liquidity, `events ${nft}.liquidity`, row), blockTime: requiredInteger(row.block_time) });
+    events.set(nft, list);
   }
+  const changes = settleMissing(rows, openNfts, events);
+  const now = Date.now();
+  for (const change of changes) {
+    if (change.status === "closed") {
+      await sql`
+        update positions
+        set status = 'closed', closed_at = ${change.closedAt}, amount0 = '0', amount1 = '0', liquidity = '0', in_range = false, updated_at = ${now}
+        where nft_mint = ${change.nftMint}
+      `;
+    } else {
+      await sql`
+        update positions
+        set status = 'closed_pending_sync', closed_at = null, in_range = null, updated_at = ${now}
+        where nft_mint = ${change.nftMint}
+      `;
+    }
+  }
+  return changes.filter((change) => change.status === "closed_pending_sync").length;
 }
 
 export async function countOpenPositions() {
