@@ -288,6 +288,7 @@ select
   j.nft_mint,
   j.status,
   case
+    when j.status = 'closed_pending_sync' then null
     when j.cost is null or j.cost !~ '^-?[0-9]+$' then null
     when j.status = 'open' and (j.mint0 is null or j.mint1 is null or j.amount0 is null or j.amount1 is null) then null
     when j.status = 'open' and (

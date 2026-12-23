@@ -1,5 +1,5 @@
 import { depositPaid, netOfTransferFee, type BalanceDelta } from "./amounts";
-import { ROUTERS, USDC_MINT } from "./constants";
+import { CLMM_PROGRAM_ID, ROUTERS, USDC_MINT } from "./constants";
 import {
   accountKeysOf,
   clmmInstructionsOf,
@@ -99,7 +99,8 @@ export function parseTransaction(raw: unknown, wallet: string): ParsedTransactio
   if (!signature) return null;
 
   const instructions = clmmInstructionsOf(tx).filter((ix) => ix.owner === wallet);
-  const logs = decodeLogs(tx.meta?.logMessages ?? []);
+  // Other programs emit logs with the same event discriminators, so only read them when Raydium CLMM ran.
+  const logs = programsOf(tx).has(CLMM_PROGRAM_ID) ? decodeLogs(tx.meta?.logMessages ?? []) : [];
   const { priced, swaps } = attachPrices(logs);
   const creates = priced.filter((item) => item.event.type === "create");
   const increases = priced.filter((item) => item.event.type === "increase");
@@ -285,7 +286,7 @@ function walletDeltas(tx: RawTx, wallet: string): BalanceDelta[] {
   return [...totals.entries()].map(([mint, value]) => ({ mint, delta: value.delta, decimals: value.decimals }));
 }
 
-function routerOf(tx: RawTx) {
+function programsOf(tx: RawTx) {
   const keys = new Set(accountKeysOf(tx));
   for (const ix of tx.transaction?.message?.instructions ?? []) {
     if (ix.programId) keys.add(ix.programId);
@@ -295,7 +296,12 @@ function routerOf(tx: RawTx) {
       if (ix.programId) keys.add(ix.programId);
     }
   }
-  return ROUTERS.find((router) => keys.has(router.id))?.label ?? null;
+  return keys;
+}
+
+function routerOf(tx: RawTx) {
+  const programs = programsOf(tx);
+  return ROUTERS.find((router) => programs.has(router.id))?.label ?? null;
 }
 
 export function clmmNetByMint(events: ParsedEvent[], mint0: string | null, mint1: string | null) {

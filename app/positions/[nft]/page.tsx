@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { Money } from "@/components/money";
+import { statusLabel } from "@/lib/closing";
 import { loadCosts, loadFacts } from "@/lib/db";
 import { formatUsdc } from "@/lib/format";
 import { openedLabel, presentPosition } from "@/lib/present";
@@ -38,7 +39,7 @@ async function PositionBody({ params }: { params: Promise<{ nft: string }> }) {
           </p>
         </div>
         <p className="text-3xl">
-          <Money micro={position.profitMicro} signed />
+          {position.status === "closed_pending_sync" ? "Pending sync" : <Money micro={position.profitMicro} signed />}
         </p>
       </div>
       <div className="mt-4 flex flex-wrap gap-3 text-sm">
@@ -53,7 +54,7 @@ async function PositionBody({ params }: { params: Promise<{ nft: string }> }) {
       </div>
       <dl className="mt-6 grid gap-4 sm:grid-cols-3">
         <Stat label="Deposited" value={position.deposited} note={position.costMicro == null ? "USDC cost unknown" : `Cost ${formatUsdc(position.costMicro)}`} />
-        <Stat label={position.status === "open" ? "Current" : "Withdrawn"} value={position.status === "open" ? (position.current ?? "—") : (position.withdrawn ?? "—")} note={position.status === "open" && position.currentValueMicro != null ? formatUsdc(position.currentValueMicro) : position.status} />
+        <Stat label={position.status === "open" ? "Current" : "Withdrawn"} value={position.status === "open" ? (position.current ?? "—") : (position.withdrawn ?? "—")} note={position.status === "open" && position.currentValueMicro != null ? formatUsdc(position.currentValueMicro) : statusLabel(position.status)} />
         <Stat label="Fees collected" value={position.feesCollected} note={`Unsold ${position.feesUnsold}. Sold ${position.feesSold}${position.feeSaleMicro > 0n ? ` for ${formatUsdc(position.feeSaleMicro)}` : ""}`} />
       </dl>
       <h2 className="mt-8 text-lg">Activity</h2>

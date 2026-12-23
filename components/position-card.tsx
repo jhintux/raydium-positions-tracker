@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Money } from "@/components/money";
+import { statusLabel, type PositionStatus } from "@/lib/closing";
 import { formatUsdc } from "@/lib/format";
 
 export type CardPosition = {
@@ -8,7 +9,7 @@ export type CardPosition = {
   poolId: string | null;
   mint0: string | null;
   mint1: string | null;
-  status: "open" | "closed";
+  status: PositionStatus;
   inRange: boolean | null;
   opened: string;
   daysLabel: string;
@@ -41,7 +42,7 @@ export function PositionCard({ position }: { position: CardPosition }) {
               {position.pair}
             </Link>
             <span className="rounded-full bg-chip px-2 py-0.5 text-xs uppercase tracking-wide">
-              {position.status === "open" ? "Open" : "Closed"}
+              {statusLabel(position.status)}
             </span>
             {position.inRange != null ? (
               <span className="rounded-full bg-chip px-2 py-0.5 text-xs uppercase tracking-wide">
@@ -53,7 +54,7 @@ export function PositionCard({ position }: { position: CardPosition }) {
             {position.opened} · {position.daysLabel}
           </p>
           <p className="mt-1 text-lg leading-none">
-            <Money micro={position.profitMicro} signed />
+            {position.status === "closed_pending_sync" ? "Pending sync" : <Money micro={position.profitMicro} signed />}
           </p>
         </div>
         <dl className="min-w-0 text-sm">
@@ -73,7 +74,7 @@ export function PositionCard({ position }: { position: CardPosition }) {
             </>
           ) : (
             <>
-              <dt className="text-muted">Withdrawn</dt>
+              <dt className="text-muted">{position.status === "closed" ? "Withdrawn" : "Withdrawn so far"}</dt>
               <dd>{position.withdrawn ?? "—"}</dd>
             </>
           )}

@@ -1,4 +1,4 @@
-import { connection } from "next/server";
+import { after, connection } from "next/server";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
@@ -10,9 +10,10 @@ import { SyncButton } from "@/components/sync-button";
 import type { PositionView } from "@/lib/present";
 import { getSettings, getSyncYear, loadCosts, loadFacts, loadWalletPnl } from "@/lib/db";
 import { openedLabel, presentMonth } from "@/lib/present";
-import { refreshPricesInBackground } from "@/lib/sync";
+import { refreshInBackground } from "@/lib/sync";
 
 export const instant = false;
+export const maxDuration = 300;
 
 export default function MonthPage({ params }: { params: Promise<{ year: string; month: string }> }) {
   return (
@@ -74,7 +75,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
 
   const facts = await loadFacts();
   const costs = await loadCosts();
-  refreshPricesInBackground();
+  after(refreshInBackground);
   for (const [nft, cost] of costs) {
     const position = facts.positions.get(nft);
     if (position) position.cost = cost;
@@ -90,7 +91,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
           <h1 className="text-3xl tracking-tight">{view.title}</h1>
           <p className="mt-1 text-sm text-muted">
             {saved.txCount.toLocaleString("en-US")} transactions saved for {year}.
-            {year === now.getFullYear() ? " Sync again to fetch only newer ones." : ""}
+            {year === now.getFullYear() ? " New ones are fetched when you open this page, at most every 10 minutes." : ""}
           </p>
         </div>
         {year === now.getFullYear() ? <SyncButton year={year} label="Sync new transactions" /> : null}

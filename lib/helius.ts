@@ -27,14 +27,10 @@ export async function fetchYear(wallet: string, year: number, newestStored: numb
     status: "succeeded",
     tokenAccounts: "balanceChanged",
   };
-  if (year === now.getFullYear() && newestStored != null) {
-    filters.blockTime.gt = Math.max(window.gte, newestStored - 120);
-    if (window.lte != null) filters.blockTime.lte = window.lte;
-  } else {
-    filters.blockTime.gte = window.gte;
-    if (window.lt != null) filters.blockTime.lt = window.lt;
-    if (window.lte != null) filters.blockTime.lte = window.lte;
-  }
+  if (newestStored != null) filters.blockTime.gt = Math.max(window.gte, newestStored - 120);
+  else filters.blockTime.gte = window.gte;
+  if (window.lt != null) filters.blockTime.lt = window.lt;
+  if (window.lte != null) filters.blockTime.lte = window.lte;
 
   const rows: HeliusTransaction[] = [];
   let paginationToken: string | null = null;

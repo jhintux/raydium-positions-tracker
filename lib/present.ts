@@ -1,4 +1,5 @@
 import { USDC_MINT } from "./constants";
+import { closeTimeOf, type PositionStatus } from "./closing";
 import type { PositionRecord } from "./db";
 import { formatRaw, formatUsdc, joinAmounts, shortAddress } from "./format";
 import type { CashFlow, Lot, Match } from "./ledger";
@@ -20,7 +21,7 @@ export type PositionView = {
   mint0: string | null;
   mint1: string | null;
   pair: string;
-  status: "open" | "closed";
+  status: PositionStatus;
   inRange: boolean | null;
   openedAt: number | null;
   closedAt: number | null;
@@ -79,7 +80,7 @@ export function presentMonth(facts: Facts, year: number, month: number, now = ne
   }
   if (now.getFullYear() === year && now.getMonth() + 1 === month) {
     for (const position of facts.positions.values()) {
-      if (position.status === "open") ids.add(position.nftMint);
+      if (position.status !== "closed") ids.add(position.nftMint);
     }
   }
   const positions = [...ids].map((nft) => presentPosition(facts, nft, now)).sort(comparePositions);
@@ -112,10 +113,10 @@ export function presentPosition(facts: Facts, nft: string, now = new Date()): Po
   const fee1 = sum(events.map((event) => event.fee1));
   const status = position?.status ?? (events.some((event) => event.kind === "close") ? "closed" : "open");
   const openedAt = position?.openedAt ?? events.find((event) => event.kind === "open")?.blockTime ?? null;
-  const closedAt = position?.closedAt ?? events.find((event) => event.kind === "close")?.blockTime ?? null;
+  const closedAt = status === "closed" ? position?.closedAt ?? closeTimeOf(events) : null;
   const costMicro = facts.costs.get(nft) ?? null;
   const sqrt = pool?.sqrtPriceX64 ?? null;
-  const currentValue = status === "open" ? valueOf(pool, position?.amount0 ?? null, position?.amount1 ?? null, sqrt) : 0n;
+  const currentValue = status === "open" ? valueOf(pool, position?.amount0 ?? null, position?.amount1 ?? null, sqrt) : status === "closed" ? 0n : null;
   const unsoldFee = valueLots(pool, lots.filter((lot) => lot.kind === "fee"), sqrt);
   const unsoldPrincipal = valueLots(pool, lots.filter((lot) => lot.kind === "principal"), sqrt);
   const uncollected = pool
@@ -138,7 +139,7 @@ export function presentPosition(facts: Facts, nft: string, now = new Date()): Po
     inRange: status === "open" ? position?.inRange ?? null : null,
     openedAt,
     closedAt,
-    daysLabel: openedAt == null ? "Open date is in a year that is not loaded" : daysOpen(openedAt, status === "closed" ? closedAt : null, now) === 0 ? "Opened today" : `${daysOpen(openedAt, status === "closed" ? closedAt : null, now)} days open`,
+    daysLabel: status === "closed_pending_sync" ? "Left the wallet; its closing transaction is not saved yet" : openedAt == null ? "Open date is in a year that is not loaded" : daysOpen(openedAt, status === "closed" ? closedAt : null, now) === 0 ? "Opened today" : `${daysOpen(openedAt, status === "closed" ? closedAt : null, now)} days open`,
     deposited: amountPair(pool, deposited0, deposited1),
     costMicro,
     current: status === "open" ? amountPair(pool, position?.amount0 ?? null, position?.amount1 ?? null) : null,
@@ -257,11 +258,13 @@ function timeline(facts: Facts, nft: string, pool: PoolMeta | null): TimelineIte
   return items.sort((a, b) => a.time - b.time).map((item) => ({ ...item, detail: `${formatTimestamp(item.time)}. ${item.detail}` }));
 }
 
+const statusOrder: Record<PositionStatus, number> = { open: 0, closed_pending_sync: 1, closed: 2 };
+
 export function comparePositions(
-  a: { status: "open" | "closed"; openedAt: number | null },
-  b: { status: "open" | "closed"; openedAt: number | null },
+  a: { status: PositionStatus; openedAt: number | null },
+  b: { status: PositionStatus; openedAt: number | null },
 ) {
-  if (a.status !== b.status) return a.status === "open" ? -1 : 1;
+  if (a.status !== b.status) return statusOrder[a.status] - statusOrder[b.status];
   if (a.openedAt == null || b.openedAt == null) return a.openedAt == null ? (b.openedAt == null ? 0 : 1) : -1;
   return b.openedAt - a.openedAt;
 }

@@ -7,6 +7,7 @@ export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 export const TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
 export const ROUTERS: { id: string; label: string }[] = [
+  { id: "T1TANpTeScyeqVzzgNViGDNrkQ6qHz9KrSBS4aNXvGT", label: "Titan" },
   { id: "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4", label: "Jupiter" },
   { id: "JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB", label: "Jupiter" },
   { id: "proVF4pMXVaYqmy4NjniPh4pqKNfMmsihgd4wdkCX3u", label: "OKX" },
