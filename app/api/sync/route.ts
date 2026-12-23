@@ -1,8 +1,11 @@
+import { refuseStranger } from "@/lib/session";
 import { syncYear } from "@/lib/sync";
 
 export const maxDuration = 300;
 
 export async function POST(request: Request) {
+  const refused = await refuseStranger();
+  if (refused) return refused;
   const body = (await request.json().catch(() => null)) as { year?: number } | null;
   const year = Number(body?.year ?? new Date().getFullYear());
   if (!Number.isInteger(year)) return Response.json({ error: "Choose a calendar year." }, { status: 400 });
