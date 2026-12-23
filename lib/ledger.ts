@@ -51,7 +51,8 @@ export type CashFlow = {
   blockTime: number;
   slot: number;
   txIndex: number;
-  kind: "usdc_fee" | "usdc_principal";
+  /** stock_moved: stock redeposited into another position, credited here at the cost it takes with it. */
+  kind: "usdc_fee" | "usdc_principal" | "stock_moved";
   amount: bigint;
   cost: bigint | null;
 };
@@ -162,8 +163,14 @@ export function stockMintsOf(pools: Iterable<PoolMeta>) {
   return [...mints];
 }
 
-export function buildLedger(events: ParsedEvent[], salesIn: SaleInput[], pools: Map<string, PoolMeta>) {
+export function buildLedger(
+  events: ParsedEvent[],
+  salesIn: SaleInput[],
+  pools: Map<string, PoolMeta>,
+  costOverrides: Map<string, bigint> = new Map(),
+) {
   const orderedEvents = linkEvents(events, pools);
+  const overrides = planOverrides(orderedEvents, costOverrides);
 
   const lots: Lot[] = [];
   const sales: Sale[] = salesIn.map((sale, index) => ({ ...sale, id: index + 1 }));
@@ -176,9 +183,10 @@ export function buildLedger(events: ParsedEvent[], salesIn: SaleInput[], pools: 
     const current = working.get(nft);
     if (current) return current;
     const created: Working = {
-      liquidity: 0n,
-      cost: 0n,
-      depositedCost: 0n,
+      // Unknown until its opening deposit, or a cost set by hand, is seen.
+      liquidity: overrides.get(nft)?.startLiquidity ?? 0n,
+      cost: overrides.get(nft)?.startCost ?? null,
+      depositedCost: costOverrides.get(nft) ?? null,
       openedAt: null,
       closedAt: null,
       poolId: null,
@@ -210,16 +218,30 @@ export function buildLedger(events: ParsedEvent[], salesIn: SaleInput[], pools: 
     }
     const event = item.event;
     const state = ensure(event.nftMint);
+    const override = overrides.get(event.nftMint);
     if (event.poolId) state.poolId = event.poolId;
     if (event.tickLower != null) state.tickLower = event.tickLower;
     if (event.tickUpper != null) state.tickUpper = event.tickUpper;
     const pool = event.poolId ? pools.get(event.poolId) : undefined;
 
     if (event.kind === "open" || event.kind === "add") {
-      if (event.kind === "open") state.openedAt = state.openedAt ?? event.blockTime;
+      if (event.kind === "open" && state.openedAt == null) {
+        state.openedAt = event.blockTime;
+        if (!override) {
+          state.cost = 0n;
+          state.depositedCost = 0n;
+        }
+      }
       state.liquidity += event.liquidity;
-      const paid = pool ? depositValue(pool, event) : null;
-      if (paid == null) {
+      // Always runs, so the moved stock leaves its old position even when this cost is set by hand.
+      const paid = depositCost(event, pool, lots, (moved) => {
+        const source = ensure(moved.nftMint);
+        if (moved.cost == null) source.depositedCost = null;
+        else if (moved.cost > 0n) cashFlows.push({ ...moved, cost: moved.cost, amount: moved.cost, kind: "stock_moved" });
+      });
+      if (override) {
+        if (state.cost != null) state.cost += override.depositCost(event);
+      } else if (paid == null) {
         state.cost = null;
         state.depositedCost = null;
       } else if (state.cost != null && state.depositedCost != null) {
@@ -264,12 +286,83 @@ export function buildLedger(events: ParsedEvent[], salesIn: SaleInput[], pools: 
   return { lots, sales, matches, cashFlows, positions };
 }
 
-function depositValue(pool: PoolMeta, event: ParsedEvent) {
-  if (!pool.mint0 || !pool.mint1) return null;
-  const first = usdcMicro(pool, pool.mint0, event.amount0, event.sqrtPriceX64);
-  const second = usdcMicro(pool, pool.mint1, event.amount1, event.sqrtPriceX64);
-  if (first == null || second == null) return null;
-  return first + second;
+type Moved = Pick<CashFlow, "nftMint" | "signature" | "blockTime" | "slot" | "txIndex"> & { cost: bigint | null };
+
+/**
+ * What a deposit cost. Stock from earlier positions keeps its original cost, withdrawn stock
+ * first and harvested fees last; only stock the ledger did not hold is priced at the deposit.
+ */
+function depositCost(event: ParsedEvent, pool: PoolMeta | undefined, lots: Lot[], onMove: (moved: Moved) => void) {
+  const mint0 = pool?.mint0 ?? event.mint0;
+  const mint1 = pool?.mint1 ?? event.mint1;
+  let total: bigint | null = mint0 && mint1 ? 0n : null;
+  const add = (value: bigint | null) => {
+    total = total == null || value == null ? null : total + value;
+  };
+  for (const [mint, amount] of [[mint0, event.amount0], [mint1, event.amount1]] as const) {
+    if (!mint || amount === 0n) continue;
+    let left = amount;
+    if (mint !== USDC_MINT) {
+      for (const lot of heldLots(lots, mint, ["principal", "fee"])) {
+        if (left === 0n) break;
+        const taken = takeFromLot(lot, left);
+        left -= taken.amount;
+        add(taken.cost);
+        onMove({ nftMint: lot.nftMint, signature: event.signature, blockTime: event.blockTime, slot: event.slot, txIndex: event.txIndex, cost: taken.cost });
+      }
+    }
+    if (left > 0n) add(pool ? usdcMicro(pool, mint, left, event.sqrtPriceX64) : null);
+  }
+  return total;
+}
+
+function heldLots(lots: Lot[], mint: string, order: Lot["kind"][]) {
+  return order.flatMap((kind) => lots.filter((lot) => lot.kind === kind && lot.mint === mint && lot.remaining > 0n));
+}
+
+function takeFromLot(lot: Lot, wanted: bigint) {
+  const amount = lot.remaining < wanted ? lot.remaining : wanted;
+  const cost =
+    lot.costRemaining == null
+      ? null
+      : amount === lot.remaining
+        ? lot.costRemaining
+        : (lot.costRemaining * amount) / lot.remaining;
+  lot.remaining -= amount;
+  if (lot.costRemaining != null && cost != null) lot.costRemaining -= cost;
+  return { amount, cost };
+}
+
+/** Spreads a cost set by hand over a position's deposits, in proportion to the liquidity each one added. */
+function planOverrides(events: ParsedEvent[], costs: Map<string, bigint>) {
+  const plans = new Map<string, { startLiquidity: bigint; startCost: bigint | null; depositCost: (event: ParsedEvent) => bigint }>();
+  for (const [nft, cost] of costs) {
+    const own = events.filter((event) => event.nftMint === nft);
+    const liquidityOf = (kinds: ParsedEvent["kind"][]) =>
+      own.reduce((total, event) => (kinds.includes(event.kind) ? total + event.liquidity : total), 0n);
+    const added = liquidityOf(["open", "add"]);
+    const opened = own.some((event) => event.kind === "open");
+    const removed = liquidityOf(["remove"]);
+    const total = opened || removed < added ? added : removed;
+    const shares = new Map<ParsedEvent, bigint>();
+    let given = 0n;
+    let seen = 0n;
+    for (const event of own) {
+      if ((event.kind !== "open" && event.kind !== "add") || total === 0n) continue;
+      seen += event.liquidity;
+      const share = (cost * seen) / total - given;
+      given += share;
+      shares.set(event, share);
+    }
+    // Opened before the saved history: what it held at the start is only certain once it has closed.
+    const complete = opened || own.some((event) => event.kind === "close");
+    plans.set(nft, {
+      startLiquidity: opened ? 0n : total - added,
+      startCost: complete ? cost - given : null,
+      depositCost: (event) => shares.get(event) ?? 0n,
+    });
+  }
+  return plans;
 }
 
 function releaseCost(state: Working, removed: bigint) {
@@ -358,22 +451,12 @@ function makeLot(id: number, event: ParsedEvent, mint: string, kind: "fee" | "pr
 }
 
 function consumeSale(sale: Sale, lots: Lot[], matches: Match[]) {
-  const fees = lots.filter((lot) => lot.kind === "fee" && lot.mint === sale.mint && lot.remaining > 0n);
-  const principal = lots.filter((lot) => lot.kind === "principal" && lot.mint === sale.mint && lot.remaining > 0n);
   let amountLeft = sale.amount;
   let usdcLeft = sale.usdc;
-  for (const lot of [...fees, ...principal]) {
+  for (const lot of heldLots(lots, sale.mint, ["fee", "principal"])) {
     if (amountLeft === 0n) break;
-    const take = lot.remaining < amountLeft ? lot.remaining : amountLeft;
+    const { amount: take, cost } = takeFromLot(lot, amountLeft);
     const usdc = take === amountLeft ? usdcLeft : (usdcLeft * take) / amountLeft;
-    const cost =
-      lot.costRemaining == null
-        ? null
-        : take === lot.remaining
-          ? lot.costRemaining
-          : (lot.costRemaining * take) / lot.remaining;
-    lot.remaining -= take;
-    if (lot.costRemaining != null && cost != null) lot.costRemaining -= cost;
     amountLeft -= take;
     usdcLeft -= usdc;
     matches.push({

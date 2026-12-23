@@ -6,11 +6,13 @@ import {
   eachRawTransaction,
   getSettings,
   getSyncYear,
+  loadCostOverrides,
   loadPools,
   markMissingClosed,
   markYear,
   positionCosts,
   replaceDerived,
+  saveChecks,
   savePools,
   upsertTransaction,
 } from "./db";
@@ -20,6 +22,7 @@ import { refreshOpenPositions } from "./live";
 import { parseTransaction, type ParsedEvent } from "./parse";
 import { fetchPoolAccounts, fetchPoolNames, mergePool, rpcConnection } from "./pools";
 import type { PoolMeta } from "./price";
+import { missingHoldings, unexplainedTransactions } from "./reconcile";
 import { syncIsDue, yearIsFinal, yearWindow } from "./time";
 
 export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boolean } = {}) {
@@ -118,7 +121,7 @@ async function rebuild(wallet: string) {
   const events = groups.flatMap((group) => group.events);
   linkEvents(events, pools);
   const sales = salesForTransactions(groups, pools, stockMintsOf(pools.values()));
-  const ledger = buildLedger(events, sales, pools);
+  const ledger = buildLedger(events, sales, pools, await loadCostOverrides());
   await replaceDerived({ ...ledger, events });
   await positionCosts(ledger.positions);
 
@@ -127,6 +130,7 @@ async function rebuild(wallet: string) {
     const live = await refreshOpenPositions(wallet);
     await savePools(live.pools.map((pool) => mergePool(pool.id, pool, names.get(pool.id), pools.get(pool.id))));
     await markMissingClosed(live.heldMints);
+    await saveChecks([...unexplainedTransactions(groups, pools), ...missingHoldings(ledger.lots, live.balances, pools)]);
     liveNote = `${live.pools.length.toLocaleString("en-US")} open pool prices refreshed.`;
   } catch (error) {
     console.error("[sync] live positions failed", error);

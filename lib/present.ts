@@ -223,17 +223,32 @@ function amountLots(pool: PoolMeta | null, lots: { mint: string; remaining: bigi
 
 function timeline(facts: Facts, nft: string, pool: PoolMeta | null): TimelineItem[] {
   const items: TimelineItem[] = [];
+  const moved = facts.cashFlows.filter((row) => row.kind === "stock_moved");
   for (const event of facts.events.filter((row) => row.nftMint === nft)) {
     const amounts = amountPair(pool, event.amount0 + event.fee0, event.amount1 + event.fee1);
     const title =
       event.kind === "open" ? "Opened" : event.kind === "add" ? "Added liquidity" : event.kind === "remove" ? "Removed liquidity" : event.kind === "collect" ? "Collected fees" : "Closed";
     const fee = amountPair(pool, event.fee0, event.fee1);
+    const carried = event.kind === "open" || event.kind === "add" ? sum(moved.filter((row) => row.signature === event.signature).map((row) => row.amount)) : 0n;
     items.push({
       time: event.blockTime,
       signature: event.signature,
       title,
-      detail: event.kind === "remove" && fee !== "—" ? `${amounts}. Fees ${fee}` : event.kind === "close" ? "Position NFT burned" : amounts,
+      detail: carried > 0n ? `${amounts}. Includes stock from an earlier withdrawal, at its original cost of ${formatUsdc(carried)}` : event.kind === "remove" && fee !== "—" ? `${amounts}. Fees ${fee}` : event.kind === "close" ? "Position NFT burned" : amounts,
       href: `https://solscan.io/tx/${event.signature}`,
+    });
+  }
+  const movedOut = new Map<string, { time: number; cost: bigint }>();
+  for (const row of moved.filter((item) => item.nftMint === nft)) {
+    movedOut.set(row.signature, { time: row.blockTime, cost: (movedOut.get(row.signature)?.cost ?? 0n) + row.amount });
+  }
+  for (const [signature, row] of movedOut) {
+    items.push({
+      time: row.time,
+      signature,
+      title: "Stock redeposited",
+      detail: `It took its cost of ${formatUsdc(row.cost)} along, so no profit or loss is counted here`,
+      href: `https://solscan.io/tx/${signature}`,
     });
   }
   const sales = new Map<string, { time: number; signature: string; router: string | null; parts: string[] }>();
