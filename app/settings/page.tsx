@@ -2,6 +2,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { SettingsForm } from "@/components/settings-form";
 import { getSettings, listSyncYears } from "@/lib/db";
+import { requireSession } from "@/lib/session";
 import { formatTimestamp } from "@/lib/time";
 
 export const instant = false;
@@ -16,6 +17,7 @@ export default function SettingsPage() {
 
 async function SettingsBody() {
   await connection();
+  await requireSession();
   const settings = await getSettings();
   const years = await listSyncYears();
   return (

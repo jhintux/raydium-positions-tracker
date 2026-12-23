@@ -7,6 +7,7 @@ import { statusLabel } from "@/lib/closing";
 import { loadCosts, loadFacts } from "@/lib/db";
 import { formatUsdc } from "@/lib/format";
 import { openedLabel, presentPosition } from "@/lib/present";
+import { requireSession } from "@/lib/session";
 
 export const instant = false;
 
@@ -20,6 +21,7 @@ export default function PositionPage({ params }: { params: Promise<{ nft: string
 
 async function PositionBody({ params }: { params: Promise<{ nft: string }> }) {
   await connection();
+  await requireSession();
   const { nft } = await params;
   const facts = await loadFacts();
   const known = facts.positions.has(nft) || facts.events.some((event) => event.nftMint === nft);

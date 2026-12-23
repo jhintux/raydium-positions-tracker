@@ -11,6 +11,7 @@ import { WalletCheck } from "@/components/wallet-check";
 import type { PositionView } from "@/lib/present";
 import { getSettings, getSyncYear, loadChecks, loadCosts, loadFacts, loadWalletPnl } from "@/lib/db";
 import { openedLabel, presentMonth } from "@/lib/present";
+import { requireSession } from "@/lib/session";
 import { refreshInBackground } from "@/lib/sync";
 
 export const instant = false;
@@ -26,6 +27,7 @@ export default function MonthPage({ params }: { params: Promise<{ year: string; 
 
 async function MonthBody({ params }: { params: Promise<{ year: string; month: string }> }) {
   await connection();
+  await requireSession();
   const { year: yearText, month: monthText } = await params;
   const year = Number(yearText);
   const month = Number(monthText);
