@@ -70,7 +70,7 @@ describe("sync timing", () => {
   });
 
   it("does not call a year final until it was synced after it ended", () => {
-    const end = new Date(2027, 0, 1).getTime();
+    const end = Date.parse("2027-01-01T00:00:00-05:00");
     assert.equal(yearIsFinal(2026, end - minute), false);
     assert.equal(yearIsFinal(2026, end + minute), false);
     assert.equal(yearIsFinal(2026, end + 60 * minute), true);
@@ -92,6 +92,6 @@ describe("sync timing", () => {
       if (realUrl === undefined) delete process.env.SOLANA_RPC_URL;
       else process.env.SOLANA_RPC_URL = realUrl;
     }
-    assert.deepEqual(sent?.params[1].filters.blockTime, { gt: 1_735_000_000 - 120, lt: new Date(2025, 0, 1).getTime() / 1000 });
+    assert.deepEqual(sent?.params[1].filters.blockTime, { gt: 1_735_000_000 - 120, lt: Date.parse("2025-01-01T00:00:00-05:00") / 1000 });
   });
 });

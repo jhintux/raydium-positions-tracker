@@ -1,11 +1,12 @@
-import { USDC_MINT } from "./constants";
+import { USDC_MINT, WSOL_MINT } from "./constants";
 import { closeTimeOf, type PositionStatus } from "./closing";
 import type { PositionRecord } from "./db";
 import { formatRaw, formatUsdc, joinAmounts, shortAddress } from "./format";
 import type { CashFlow, Lot, Match } from "./ledger";
 import type { ParsedEvent } from "./parse";
 import { usdcMicro, type PoolMeta } from "./price";
-import { daysOpen, formatDay, formatTimestamp, inMonth, monthTitle } from "./time";
+import { isSol, latestSolPrice, solPriceAt, solValue, type SolPrices } from "./sol";
+import { daysOpen, formatDay, formatTimestamp, inMonth, limaParts, monthTitle } from "./time";
 
 export type TimelineItem = {
   time: number;
@@ -38,6 +39,8 @@ export type PositionView = {
   profitMicro: bigint | null;
   realizedMicro: bigint | null;
   unrealizedMicro: bigint | null;
+  /** SOL paid out by the position. `thenMicro` is what the profit counts; `nowMicro` is only shown. */
+  solReceived: { amount: string; thenMicro: bigint | null; nowMicro: bigint | null } | null;
   timeline: TimelineItem[];
 };
 
@@ -46,10 +49,11 @@ type Facts = {
   lots: Lot[];
   matches: Match[];
   cashFlows: CashFlow[];
-  sales: { id: number; signature: string; router: string | null; mint: string }[];
+  sales: { id: number; signature: string; router: string | null; mint: string; amount?: bigint; sol?: bigint | null }[];
   positions: Map<string, PositionRecord>;
   pools: Map<string, PoolMeta>;
   costs: Map<string, bigint | null>;
+  solPrices?: SolPrices;
 };
 
 export function presentMonth(facts: Facts, year: number, month: number, now = new Date()) {
@@ -71,6 +75,13 @@ export function presentMonth(facts: Facts, year: number, month: number, now = ne
     if (row.cost == null) principalKnown = false;
     else principalMicro += row.usdc - row.cost;
   }
+  // SOL is only kept as a lot when its price that minute is missing.
+  let feesKnown = true;
+  for (const lot of facts.lots) {
+    if (!isSol(lot.mint) || !inMonth(lot.blockTime, year, month)) continue;
+    if (lot.kind === "fee") feesKnown = false;
+    else principalKnown = false;
+  }
   const ids = new Set<string>();
   for (const event of facts.events) {
     if (inMonth(event.blockTime, year, month)) ids.add(event.nftMint);
@@ -78,7 +89,8 @@ export function presentMonth(facts: Facts, year: number, month: number, now = ne
   for (const match of facts.matches) {
     if (inMonth(match.blockTime, year, month)) ids.add(match.nftMint);
   }
-  if (now.getFullYear() === year && now.getMonth() + 1 === month) {
+  const today = limaParts(now);
+  if (today.year === year && today.month === month) {
     for (const position of facts.positions.values()) {
       if (position.status !== "closed") ids.add(position.nftMint);
     }
@@ -91,7 +103,7 @@ export function presentMonth(facts: Facts, year: number, month: number, now = ne
     feeMicro,
     feeSaleMicro,
     principalMicro: principalKnown ? principalMicro : null,
-    realizedMicro: principalKnown ? feeMicro + feeSaleMicro + principalMicro : null,
+    realizedMicro: principalKnown && feesKnown ? feeMicro + feeSaleMicro + principalMicro : null,
     positions,
   };
 }
@@ -116,13 +128,14 @@ export function presentPosition(facts: Facts, nft: string, now = new Date()): Po
   const closedAt = status === "closed" ? position?.closedAt ?? closeTimeOf(events) : null;
   const costMicro = facts.costs.get(nft) ?? null;
   const sqrt = pool?.sqrtPriceX64 ?? null;
-  const currentValue = status === "open" ? valueOf(pool, position?.amount0 ?? null, position?.amount1 ?? null, sqrt) : status === "closed" ? 0n : null;
-  const unsoldFee = valueLots(pool, lots.filter((lot) => lot.kind === "fee"), sqrt);
-  const unsoldPrincipal = valueLots(pool, lots.filter((lot) => lot.kind === "principal"), sqrt);
+  const solNow = latestSolPrice(facts.solPrices ?? new Map(), now.getTime() / 1000)?.price ?? null;
+  const currentValue = status === "open" ? valueOf(pool, position?.amount0 ?? null, position?.amount1 ?? null, sqrt, solNow) : status === "closed" ? 0n : null;
+  const unsoldFee = valueLots(pool, lots.filter((lot) => lot.kind === "fee"), sqrt, solNow);
+  const unsoldPrincipal = valueLots(pool, lots.filter((lot) => lot.kind === "principal"), sqrt, solNow);
   const uncollected = pool
     ? addNullable(
-        usdcMicro(pool, pool.mint0 ?? "", position?.feeOwed0 ?? 0n, sqrt),
-        usdcMicro(pool, pool.mint1 ?? "", position?.feeOwed1 ?? 0n, sqrt),
+        usdcMicro(pool, pool.mint0 ?? "", position?.feeOwed0 ?? 0n, sqrt, solNow),
+        usdcMicro(pool, pool.mint1 ?? "", position?.feeOwed1 ?? 0n, sqrt, solNow),
       )
     : 0n;
   const realized = realizedOf(cash, matches);
@@ -152,8 +165,33 @@ export function presentPosition(facts: Facts, nft: string, now = new Date()): Po
     profitMicro: profit,
     realizedMicro: realized,
     unrealizedMicro: unrealized,
-    timeline: timeline(facts, nft, pool),
+    solReceived: solReceived(facts, events, pool, solNow),
+    timeline: timeline(facts, nft, pool, solNow),
   };
+}
+
+function solIn(event: ParsedEvent, pool: PoolMeta | null) {
+  return isSol(pool?.mint0) ? event.amount0 + event.fee0 : isSol(pool?.mint1) ? event.amount1 + event.fee1 : 0n;
+}
+
+function solReceived(facts: Facts, events: ParsedEvent[], pool: PoolMeta | null, solNow: bigint | null) {
+  const paidOut = events.filter((event) => event.kind === "remove" || event.kind === "collect");
+  const amount = sum(paidOut.map((event) => solIn(event, pool)));
+  if (amount === 0n) return null;
+  const then = paidOut.map((event) => solValue(solIn(event, pool), solPriceAt(facts.solPrices ?? new Map(), event.blockTime)));
+  return {
+    amount: `${formatRaw(amount, 9)} SOL`,
+    thenMicro: then.reduce(addNullable, 0n),
+    nowMicro: solValue(amount, solNow),
+  };
+}
+
+/** Like an explorer: what the SOL was worth that minute, and what the same SOL is worth now. */
+function solNote(lamports: bigint, price: bigint | null, solNow: bigint | null) {
+  if (lamports === 0n) return "";
+  if (price == null) return ". SOL price at that time is missing";
+  const now = solNow == null ? "" : `, ${formatUsdc(solValue(lamports, solNow))} now`;
+  return `. SOL was ${formatUsdc(price)}: ${formatUsdc(solValue(lamports, price))} then${now}`;
 }
 
 function realizedOf(cash: CashFlow[], matches: Match[]) {
@@ -163,16 +201,17 @@ function realizedOf(cash: CashFlow[], matches: Match[]) {
   return total;
 }
 
-function valueOf(pool: PoolMeta | null, amount0: bigint | null, amount1: bigint | null, sqrt: bigint | null) {
+function valueOf(pool: PoolMeta | null, amount0: bigint | null, amount1: bigint | null, sqrt: bigint | null, solNow: bigint | null) {
   if (!pool?.mint0 || !pool.mint1 || amount0 == null || amount1 == null) return null;
-  return addNullable(usdcMicro(pool, pool.mint0, amount0, sqrt), usdcMicro(pool, pool.mint1, amount1, sqrt));
+  return addNullable(usdcMicro(pool, pool.mint0, amount0, sqrt, solNow), usdcMicro(pool, pool.mint1, amount1, sqrt, solNow));
 }
 
-function valueLots(pool: PoolMeta | null, lots: { mint: string; remaining: bigint }[], sqrt: bigint | null) {
+function valueLots(pool: PoolMeta | null, lots: { mint: string; remaining: bigint }[], sqrt: bigint | null, solNow: bigint | null) {
   if (!pool) return lots.length === 0 ? 0n : null;
   let total = 0n;
   for (const lot of lots) {
-    const value = usdcMicro(pool, lot.mint, lot.remaining, sqrt);
+    // A SOL lot means its price that minute is missing, and today's price would be a guess.
+    const value = isSol(lot.mint) ? null : usdcMicro(pool, lot.mint, lot.remaining, sqrt, solNow);
     if (value == null) return null;
     total += value;
   }
@@ -190,13 +229,14 @@ function sum(values: bigint[]) {
 
 export function pairLabel(pool: PoolMeta | null) {
   if (!pool?.mint0 || !pool.mint1) return "Unknown pair";
-  const left = pool.mint1 === USDC_MINT ? symbol(pool, pool.mint0) : pool.mint0 === USDC_MINT ? symbol(pool, pool.mint1) : symbol(pool, pool.mint0);
-  const right = pool.mint1 === USDC_MINT || pool.mint0 === USDC_MINT ? "USDC" : symbol(pool, pool.mint1);
-  return `${left} / ${right}`;
+  const money = [USDC_MINT, WSOL_MINT].find((mint) => mint === pool.mint0 || mint === pool.mint1);
+  const [left, right] = money === pool.mint0 ? [pool.mint1, pool.mint0] : [pool.mint0, pool.mint1];
+  return `${symbol(pool, left)} / ${symbol(pool, right)}`;
 }
 
 function symbol(pool: PoolMeta, mint: string) {
   if (mint === USDC_MINT) return "USDC";
+  if (isSol(mint)) return "SOL";
   if (mint === pool.mint0) return pool.symbol0 ?? shortAddress(mint);
   if (mint === pool.mint1) return pool.symbol1 ?? shortAddress(mint);
   return shortAddress(mint);
@@ -221,7 +261,7 @@ function amountLots(pool: PoolMeta | null, lots: { mint: string; remaining: bigi
   return joinAmounts(parts);
 }
 
-function timeline(facts: Facts, nft: string, pool: PoolMeta | null): TimelineItem[] {
+function timeline(facts: Facts, nft: string, pool: PoolMeta | null, solNow: bigint | null): TimelineItem[] {
   const items: TimelineItem[] = [];
   const moved = facts.cashFlows.filter((row) => row.kind === "stock_moved");
   for (const event of facts.events.filter((row) => row.nftMint === nft)) {
@@ -230,11 +270,12 @@ function timeline(facts: Facts, nft: string, pool: PoolMeta | null): TimelineIte
       event.kind === "open" ? "Opened" : event.kind === "add" ? "Added liquidity" : event.kind === "remove" ? "Removed liquidity" : event.kind === "collect" ? "Collected fees" : "Closed";
     const fee = amountPair(pool, event.fee0, event.fee1);
     const carried = event.kind === "open" || event.kind === "add" ? sum(moved.filter((row) => row.signature === event.signature).map((row) => row.amount)) : 0n;
+    const detail = carried > 0n ? `${amounts}. Includes stock from an earlier withdrawal, at its original cost of ${formatUsdc(carried)}` : event.kind === "remove" && fee !== "—" ? `${amounts}. Fees ${fee}` : event.kind === "close" ? "Position NFT burned" : amounts;
     items.push({
       time: event.blockTime,
       signature: event.signature,
       title,
-      detail: carried > 0n ? `${amounts}. Includes stock from an earlier withdrawal, at its original cost of ${formatUsdc(carried)}` : event.kind === "remove" && fee !== "—" ? `${amounts}. Fees ${fee}` : event.kind === "close" ? "Position NFT burned" : amounts,
+      detail: detail + solNote(solIn(event, pool), solPriceAt(facts.solPrices ?? new Map(), event.blockTime), solNow),
       href: `https://solscan.io/tx/${event.signature}`,
     });
   }
@@ -258,7 +299,7 @@ function timeline(facts: Facts, nft: string, pool: PoolMeta | null): TimelineIte
     const current = sales.get(key) ?? { time: match.blockTime, signature: match.signature, router: sale?.router ?? null, parts: [] };
     const decimals = pool && match.mint === pool.mint0 ? pool.decimals0 : pool && match.mint === pool.mint1 ? pool.decimals1 : 0;
     const label = pool ? symbol(pool, match.mint) : shortAddress(match.mint);
-    current.parts.push(`${formatRaw(match.amount, decimals ?? 0)} ${label} for ${formatUsdc(match.usdc)}`);
+    current.parts.push(`${formatRaw(match.amount, decimals ?? 0)} ${label} for ${soldFor(match, sale, solNow)}`);
     sales.set(key, current);
   }
   for (const sale of sales.values()) {
@@ -271,6 +312,13 @@ function timeline(facts: Facts, nft: string, pool: PoolMeta | null): TimelineIte
     });
   }
   return items.sort((a, b) => a.time - b.time).map((item) => ({ ...item, detail: `${formatTimestamp(item.time)}. ${item.detail}` }));
+}
+
+function soldFor(match: Match, sale: Facts["sales"][number] | undefined, solNow: bigint | null) {
+  if (sale?.sol == null || !sale.amount) return formatUsdc(match.usdc);
+  const lamports = (sale.sol * match.amount) / sale.amount;
+  const now = solNow == null ? "" : `, ${formatUsdc(solValue(lamports, solNow))} now`;
+  return `${formatRaw(lamports, 9)} SOL (${formatUsdc(match.usdc)} then${now})`;
 }
 
 const statusOrder: Record<PositionStatus, number> = { open: 0, closed_pending_sync: 1, closed: 2 };

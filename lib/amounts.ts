@@ -1,3 +1,5 @@
+import { USDC_MINT, WSOL_MINT } from "./constants";
+
 /** Split a wallet receipt into principal and fees after a Token-2022 transfer fee. */
 export function netOfTransferFee(principal: bigint, fee: bigint, transferFee: bigint) {
   const gross = principal + fee;
@@ -32,20 +34,47 @@ export function inferSales(input: {
   const usdcOutside = (input.deltas.get(input.usdcMint) ?? 0n) - (input.clmmNet.get(input.usdcMint) ?? 0n);
   if (usdcOutside <= 0n) return [];
 
+  return shareOut(soldStock(input, input.usdcMint), usdcOutside).map((row) => ({ mint: row.mint, amount: row.amount, usdc: row.paid }));
+}
+
+/** Smaller amounts are account rent and tips coming back, not the price of a sale. */
+const MIN_SOL_SALE = 30_000_000n;
+
+/** SOL that reached or left the wallet beyond what positions paid out or took in. */
+export function solOutside(sol: bigint, clmmNet: Map<string, bigint>) {
+  const outside = sol - (clmmNet.get(WSOL_MINT) ?? 0n);
+  return outside >= MIN_SOL_SALE || outside <= -MIN_SOL_SALE ? outside : 0n;
+}
+
+/** Stock paid for in SOL. A transaction that also moves USDC outside the positions is left to `inferSales`. */
+export function inferSolSales(input: {
+  stockMints: string[];
+  deltas: Map<string, bigint>;
+  clmmNet: Map<string, bigint>;
+  sol: bigint;
+}) {
+  if ((input.deltas.get(USDC_MINT) ?? 0n) !== (input.clmmNet.get(USDC_MINT) ?? 0n)) return [];
+  const received = solOutside(input.sol, input.clmmNet);
+  if (received <= 0n) return [];
+  return shareOut(soldStock(input, USDC_MINT), received).map((row) => ({ mint: row.mint, amount: row.amount, sol: row.paid }));
+}
+
+function soldStock(input: { stockMints: string[]; deltas: Map<string, bigint>; clmmNet: Map<string, bigint> }, usdcMint: string) {
   const sold: { mint: string; amount: bigint }[] = [];
   for (const mint of input.stockMints) {
-    if (mint === input.usdcMint) continue;
+    if (mint === usdcMint) continue;
     const extra = (input.clmmNet.get(mint) ?? 0n) - (input.deltas.get(mint) ?? 0n);
     if (extra > 0n) sold.push({ mint, amount: extra });
   }
-  if (sold.length === 0) return [];
-  if (sold.length === 1) return [{ mint: sold[0].mint, amount: sold[0].amount, usdc: usdcOutside }];
+  return sold;
+}
 
+function shareOut(sold: { mint: string; amount: bigint }[], paid: bigint) {
   const total = sold.reduce((sum, row) => sum + row.amount, 0n);
-  let usdcLeft = usdcOutside;
+  let left = paid;
   return sold.map((row, index) => {
-    const usdc = index === sold.length - 1 ? usdcLeft : (usdcOutside * row.amount) / total;
-    usdcLeft -= usdc;
-    return { mint: row.mint, amount: row.amount, usdc };
+    const share = index === sold.length - 1 ? left : (paid * row.amount) / total;
+    left -= share;
+    return { ...row, paid: share };
   });
 }

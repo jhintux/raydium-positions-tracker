@@ -20,7 +20,7 @@ test("the bot gets exact amounts, unknown costs as null, and only unsold stock",
     costs: new Map([["a", 2_000_000n], ["b", null]]),
     profits: [{ nftMint: "a", profitMicro: -1n }, { nftMint: "b", profitMicro: null }],
     lots: [lot(1, 0n, 0n), lot(2, 4n, 2n), lot(3, 4n, null)],
-    pools: new Map(), checks: null,
+    pools: new Map(), checks: null, elsewhere: [],
   });
   const read = JSON.parse(JSON.stringify(result));
   assert.equal(read.positions[0].liquidity, "12345678901234567890");

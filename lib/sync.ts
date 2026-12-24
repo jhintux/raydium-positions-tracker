@@ -8,31 +8,35 @@ import {
   getSyncYear,
   loadCostOverrides,
   loadPools,
+  loadSolPrices,
   markMissingClosed,
   markYear,
   positionCosts,
   replaceDerived,
   saveChecks,
   savePools,
+  saveSolPrice,
   upsertTransaction,
 } from "./db";
 import { fetchYear, solanaRpcUrl } from "./helius";
-import { buildLedger, linkEvents, salesForTransactions, stockMintsOf } from "./ledger";
+import { buildLedger, linkEvents, salesForTransactions, solMinutes, stockMintsOf } from "./ledger";
 import { refreshOpenPositions } from "./live";
 import { parseTransaction, type ParsedEvent } from "./parse";
 import { fetchPoolAccounts, fetchPoolNames, mergePool, rpcConnection } from "./pools";
 import type { PoolMeta } from "./price";
+import { fetchSolPrice, isSol, latestSolPrice, minuteOf, type SolPrices } from "./sol";
 import { missingHoldings, unexplainedTransactions } from "./reconcile";
-import { syncIsDue, yearIsFinal, yearWindow } from "./time";
+import { limaParts, syncIsDue, yearIsFinal, yearStart, yearWindow } from "./time";
 
 export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boolean } = {}) {
   const settings = await getSettings();
   if (!settings.wallet) throw new Error("Add a wallet in Settings first.");
   solanaRpcUrl();
   const now = new Date();
-  if (year > now.getFullYear()) throw new Error("That year has not started.");
+  const currentYear = limaParts(now).year;
+  if (year > currentYear) throw new Error("That year has not started.");
   const existing = await getSyncYear(year);
-  if (existing && year < now.getFullYear() && yearIsFinal(year, existing.updatedAt)) {
+  if (existing && year < currentYear && yearIsFinal(year, existing.updatedAt)) {
     return { year, fetched: 0, stored: existing.txCount, message: `${year} is already saved.` };
   }
 
@@ -40,7 +44,7 @@ export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boole
   const rows = await fetchYear(settings.wallet, year, existing?.newestBlockTime ?? null);
   console.info(`[sync] ${year} fetched ${rows.length} transactions`);
   const window = yearWindow(year, now);
-  const yearEnd = Math.floor(new Date(year + 1, 0, 1).getTime() / 1000);
+  const yearEnd = yearStart(year + 1);
   const storedBefore = await countTransactions(window.gte, yearEnd);
   let newest = existing?.newestBlockTime ?? null;
   for (const row of rows) {
@@ -72,10 +76,18 @@ export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boole
   return { year, fetched: rows.length, stored, message };
 }
 
+/** Recalculates the ledger from saved transactions, without fetching new ones. */
+export async function rebuildSaved() {
+  const { wallet } = await getSettings();
+  if (!wallet) throw new Error("Add a wallet in Settings first.");
+  return rebuild(wallet);
+}
+
 async function rebuild(wallet: string) {
   const groups: {
     events: ParsedEvent[];
     deltas: { mint: string; delta: bigint; decimals: number }[];
+    sol: bigint;
     signature: string;
     slot: number;
     txIndex: number;
@@ -120,8 +132,10 @@ async function rebuild(wallet: string) {
 
   const events = groups.flatMap((group) => group.events);
   linkEvents(events, pools);
-  const sales = salesForTransactions(groups, pools, stockMintsOf(pools.values()));
-  const ledger = buildLedger(events, sales, pools, await loadCostOverrides());
+  const stockMints = stockMintsOf(pools.values());
+  const { prices, missing } = await solPricesFor(solMinutes(groups, pools, stockMints));
+  const sales = salesForTransactions(groups, pools, stockMints, prices);
+  const ledger = buildLedger(events, sales, pools, await loadCostOverrides(), prices);
   await replaceDerived({ ...ledger, events });
   await positionCosts(ledger.positions);
 
@@ -130,13 +144,39 @@ async function rebuild(wallet: string) {
     const live = await refreshOpenPositions(wallet);
     await savePools(live.pools.map((pool) => mergePool(pool.id, pool, names.get(pool.id), pools.get(pool.id))));
     await markMissingClosed(live.heldMints);
-    await saveChecks([...unexplainedTransactions(groups, pools), ...missingHoldings(ledger.lots, live.balances, pools)]);
+    await saveChecks([...unexplainedTransactions(groups, pools), ...missingHoldings(ledger.lots, live.balances, pools, currentSolPrice(prices))]);
     liveNote = `${live.pools.length.toLocaleString("en-US")} open pool prices refreshed.`;
   } catch (error) {
     console.error("[sync] live positions failed", error);
     liveNote = "History was saved, but live position accounts could not be read.";
   }
-  return liveNote;
+  return missing > 0 ? `${liveNote} ${missing.toLocaleString("en-US")} SOL prices are missing, so profits that need them stay unknown until the next sync.` : liveNote;
+}
+
+/** Each past minute is asked for once and then read from the database. */
+async function solPricesFor(minutes: Set<number>) {
+  const prices = await loadSolPrices();
+  let missing = 0;
+  for (const minute of minutes) {
+    if (prices.has(minute)) continue;
+    const price = await fetchSolPrice(minute);
+    if (price != null && (await saveSolPrice(minute, price))) prices.set(minute, price);
+    else missing += 1;
+  }
+  return { prices, missing };
+}
+
+const currentSolPrice = (prices: SolPrices) => latestSolPrice(prices, Date.now() / 1000)?.price ?? null;
+
+/** Saves today's SOL price for pages that show it, when a SOL pool exists and the last one is over a minute old. */
+export async function refreshSolPrice() {
+  const pools = await loadPools();
+  if (![...pools.values()].some((pool) => isSol(pool.mint0) || isSol(pool.mint1))) return;
+  const minute = minuteOf(Date.now() / 1000);
+  const latest = latestSolPrice(await loadSolPrices(), minute);
+  if (latest && latest.minute >= minute - 60) return;
+  const price = await fetchSolPrice(minute, 2_500);
+  if (price != null) await saveSolPrice(minute, price);
 }
 
 function emptyPool(id: string): PoolMeta {
@@ -173,7 +213,7 @@ export function refreshInBackground() {
 async function syncHistoryIfStale(closePending: boolean) {
   const nowMs = Date.now();
   if (!process.env.SOLANA_RPC_URL?.trim() || nowMs - lastFailure < 60_000) return;
-  const current = new Date(nowMs).getFullYear();
+  const current = limaParts(new Date(nowMs)).year;
   for (const year of [current - 1, current]) {
     const saved = await getSyncYear(year);
     if (!saved) continue;

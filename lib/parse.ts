@@ -1,5 +1,5 @@
 import { depositPaid, netOfTransferFee, type BalanceDelta } from "./amounts";
-import { CLMM_PROGRAM_ID, ROUTERS, USDC_MINT } from "./constants";
+import { CLMM_PROGRAM_ID, ROUTERS, USDC_MINT, WSOL_MINT } from "./constants";
 import {
   accountKeysOf,
   clmmInstructionsOf,
@@ -36,6 +36,8 @@ export type ParsedTransaction = {
   blockTime: number;
   events: ParsedEvent[];
   deltas: BalanceDelta[];
+  /** Lamports the wallet gained or lost, wrapped or not, before the network fee. */
+  sol: bigint;
   router: string | null;
 };
 
@@ -54,6 +56,9 @@ type RawTx = {
   meta?: {
     err?: unknown;
     logMessages?: string[];
+    fee?: number;
+    preBalances?: number[];
+    postBalances?: number[];
     preTokenBalances?: TokenBalance[];
     postTokenBalances?: TokenBalance[];
     loadedAddresses?: { writable?: string[]; readonly?: string[] };
@@ -251,10 +256,12 @@ export function parseTransaction(raw: unknown, wallet: string): ParsedTransactio
 
   if (events.length === 0 && !hasStockDelta(tx, wallet)) return null;
 
+  const deltas = walletDeltas(tx, wallet);
   return {
     ...base,
     events,
-    deltas: walletDeltas(tx, wallet),
+    deltas,
+    sol: solDelta(tx, wallet, deltas),
     router: routerOf(tx),
   };
 }
@@ -284,6 +291,15 @@ function walletDeltas(tx: RawTx, wallet: string): BalanceDelta[] {
   apply(tx.meta?.preTokenBalances, -1);
   apply(tx.meta?.postTokenBalances, 1);
   return [...totals.entries()].map(([mint, value]) => ({ mint, delta: value.delta, decimals: value.decimals }));
+}
+
+function solDelta(tx: RawTx, wallet: string, deltas: BalanceDelta[]) {
+  const wrapped = deltas.find((row) => row.mint === WSOL_MINT)?.delta ?? 0n;
+  const index = accountKeysOf(tx).indexOf(wallet);
+  const before = tx.meta?.preBalances?.[index];
+  const after = tx.meta?.postBalances?.[index];
+  if (before == null || after == null) return wrapped;
+  return wrapped + BigInt(after) - BigInt(before) + (index === 0 ? BigInt(tx.meta?.fee ?? 0) : 0n);
 }
 
 function programsOf(tx: RawTx) {

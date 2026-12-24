@@ -22,14 +22,13 @@ npm run dev
 
 Open the app, enter the wallet if it is not already saved, then open the current month. A later sync of the current year asks only for transactions newer than the saved block time. Opening an earlier year loads only that year.
 
-Stock that moves from one position to another keeps its original cost. To set a position's cost by hand, add a row in the Supabase SQL editor, in millionths of a USDC, then sync:
+Stock that moves from one position to another keeps its original cost. To set a position's cost by hand, use the form at the bottom of its page.
 
-```sql
-insert into cost_overrides (nft_mint, cost, note) values ('<position NFT>', '2031520000', 'why')
-on conflict (nft_mint) do update set cost = excluded.cost, note = excluded.note;
-```
+The month page compares the ledger with the wallet after each sync that finds new transactions and lists any difference. Stock you still own somewhere else, for example as collateral, can be noted there so it stops being listed.
 
-The month page compares the ledger with the wallet after each sync that finds new transactions and lists any difference.
+In pools against SOL, and when stock is sold for SOL, the SOL counts in dollars at its price in that minute. The price comes from Coinbase's public market data, is saved once, and the request holds only a time. Position pages also show what the same SOL is worth now, which never changes the profit. If a price is missing, the profit stays unknown until a later sync finds it.
+
+Months, years and times follow Lima, Peru.
 
 The bot reads positions, costs and unsold stock with its key. Amounts are strings in each token's smallest unit, and `null` means unknown:
 

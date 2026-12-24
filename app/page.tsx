@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { Replace } from "@/components/replace";
 import { getSettings } from "@/lib/db";
 import { requireSession } from "@/lib/session";
+import { limaParts } from "@/lib/time";
 
 export const instant = false;
 
@@ -19,6 +20,6 @@ async function Gate() {
   await requireSession();
   const settings = await getSettings();
   if (!settings.wallet) return <Replace href="/settings" />;
-  const now = new Date();
-  return <Replace href={`/${now.getFullYear()}/${now.getMonth() + 1}`} />;
+  const today = limaParts(new Date());
+  return <Replace href={`/${today.year}/${today.month}`} />;
 }
