@@ -10,12 +10,13 @@ import { StockPlaces } from "@/components/stock-places";
 import { SyncButton } from "@/components/sync-button";
 import { WalletCheck } from "@/components/wallet-check";
 import type { PositionView } from "@/lib/present";
-import { getSettings, getSyncYear, loadChecks, loadCosts, loadElsewhere, loadFacts, loadPlaceNames, loadStockMoves, loadStockPlaces, loadWalletPnl } from "@/lib/db";
+import { getSettings, getSyncYear, loadChecks, loadCosts, loadElsewhere, loadFacts, loadOtherWallets, loadPlaceNames, loadPnlByWallet, loadStockMoves, loadStockPlaces, loadWalletPnl } from "@/lib/db";
 import { notesInUse } from "@/lib/places";
 import { openedLabel, presentMonth } from "@/lib/present";
 import { requireSession } from "@/lib/session";
 import { refreshInBackground, refreshSolPrice } from "@/lib/sync";
 import { limaParts } from "@/lib/time";
+import { MAIN_WALLET, walletName } from "@/lib/wallets";
 
 export const instant = false;
 export const maxDuration = 300;
@@ -49,10 +50,13 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
   }
   await refreshSolPrice();
   const walletPnl = await loadWalletPnl();
+  const others = await loadOtherWallets();
+  const byWallet = others.length > 0 ? await loadPnlByWallet() : new Map<string, bigint | null>();
+  const pnlByWallet = [{ address: "", name: MAIN_WALLET }, ...others].map((row) => ({ name: row.name, profitMicro: byWallet.get(row.address) ?? null }));
   if (year > today.year || (year === today.year && month > today.month)) {
     return (
       <>
-        <GlobalPnl profitMicro={walletPnl.profitMicro} unknownPositions={walletPnl.unknownPositions} />
+        <GlobalPnl {...walletPnl} wallets={pnlByWallet} />
         <MonthNav year={year} month={month} today={today} />
         <p>That month has not started.</p>
       </>
@@ -62,7 +66,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
   if (!saved) {
     return (
       <>
-        <GlobalPnl profitMicro={walletPnl.profitMicro} unknownPositions={walletPnl.unknownPositions} />
+        <GlobalPnl {...walletPnl} wallets={pnlByWallet} />
         <MonthNav year={year} month={month} today={today} />
         {year === today.year ? (
           <section className="rounded-2xl border border-line bg-card p-6">
@@ -97,7 +101,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
 
   return (
     <>
-      <GlobalPnl profitMicro={walletPnl.profitMicro} unknownPositions={walletPnl.unknownPositions} />
+      <GlobalPnl {...walletPnl} wallets={pnlByWallet} />
       <MonthNav year={year} month={month} today={today} />
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
@@ -111,7 +115,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
       </div>
       <MonthBoard
         title={view.title}
-        positions={view.positions.map(wirePosition)}
+        positions={view.positions.map((position) => wirePosition(position, walletName(facts.positions.get(position.nftMint)?.wallet, others)))}
         summary={{
           realizedMicro: wireMicro(view.realizedMicro),
           feeMicro: view.feeMicro.toString(),
@@ -119,7 +123,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
           principalMicro: wireMicro(view.principalMicro),
         }}
       />
-      <WalletCheck checks={checks} elsewhere={elsewhere} />
+      <WalletCheck checks={checks} elsewhere={elsewhere} others={others} />
       <StockPlaces places={places} moves={moves} names={placeNames} />
     </>
   );
@@ -129,8 +133,9 @@ function wireMicro(value: bigint | null) {
   return value == null ? null : value.toString();
 }
 
-function wirePosition(position: PositionView): PositionWire {
+function wirePosition(position: PositionView, wallet: string | null): PositionWire {
   return {
+    wallet,
     nftMint: position.nftMint,
     pair: position.pair,
     poolId: position.poolId,

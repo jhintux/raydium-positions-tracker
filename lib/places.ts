@@ -2,8 +2,10 @@ import type { Lot, MoveInput } from "./ledger";
 import { usdcMicro, type PoolMeta } from "./price";
 import { describeMint, type HeldElsewhere, type LedgerCheck } from "./reconcile";
 
-/** Stock outside the positions. `place` is null in the wallet, where only bought stock is listed. */
+/** Stock outside the positions. `place` is null in a wallet, where only bought stock is listed. */
 export type StockPlace = {
+  /** Only for stock in a wallet. Absent for the main one. */
+  wallet?: string;
   mint: string;
   symbol: string | null;
   decimals: number;
@@ -28,21 +30,32 @@ export type StockMove = {
 
 const DUST_MICRO = 1_000_000n;
 
+/** Marks transfers between your own wallets. Both wallets saw the same transfer, so the receiving side is dropped. */
+export function ownTransfers(moves: MoveInput[], main: string, others: string[]): MoveInput[] {
+  const own = new Map<string, { wallet?: string }>([...others.map((wallet) => [wallet, { wallet }] as const), [main, { wallet: undefined }]]);
+  return moves.flatMap((move) => {
+    const to = move.byAddress ? own.get(move.place) : undefined;
+    if (!to) return [move];
+    return move.direction === "out" ? [{ ...move, to }] : [];
+  });
+}
+
 /** Two addresses with the same name are one place, so stock can leave to one and return from the other. */
 export function nameMoves(moves: MoveInput[], names: Map<string, string>): MoveInput[] {
-  return moves.map((move) => (move.byAddress ? { ...move, place: names.get(move.place) ?? move.place } : move));
+  return moves.map((move) => (move.byAddress && !move.to ? { ...move, place: names.get(move.place) ?? move.place } : move));
 }
 
 /** What is at each place now. It counts all stock sent there, also stock whose cost the ledger does not know. */
 export function stockPlaces(held: Lot[], moves: MoveInput[], pools: Map<string, PoolMeta>, solPrice: bigint | null = null): StockPlace[] {
   const rows = new Map<string, StockPlace>();
-  const row = (mint: string, place: string | null) => {
-    const key = `${mint} ${place ?? ""}`;
-    const current = rows.get(key) ?? { mint, ...describeMint(mint, pools), place, amount: 0n, costedAmount: 0n, cost: 0n };
+  const row = (mint: string, place: string | null, wallet?: string) => {
+    const key = `${mint} ${place ?? ""} ${wallet ?? ""}`;
+    const current = rows.get(key) ?? { wallet, mint, ...describeMint(mint, pools), place, amount: 0n, costedAmount: 0n, cost: 0n };
     rows.set(key, current);
     return current;
   };
   for (const move of moves) {
+    if (move.to) continue;
     const target = row(move.mint, move.place);
     const next = target.amount + (move.direction === "out" ? move.amount : -move.amount);
     // More can come back than went in: interest, or stock another wallet of yours earned.
@@ -50,7 +63,7 @@ export function stockPlaces(held: Lot[], moves: MoveInput[], pools: Map<string, 
   }
   for (const lot of held) {
     if (!lot.place && lot.kind !== "bought") continue;
-    const target = row(lot.mint, lot.place ?? null);
+    const target = row(lot.mint, lot.place ?? null, lot.place ? undefined : lot.wallet);
     if (!lot.place) target.amount += lot.remaining;
     if (lot.costRemaining == null) continue;
     target.costedAmount += lot.remaining;
@@ -64,7 +77,7 @@ export function stockPlaces(held: Lot[], moves: MoveInput[], pools: Map<string, 
 }
 
 export function addressMoves(moves: MoveInput[], pools: Map<string, PoolMeta>): StockMove[] {
-  return moves.filter((move) => move.byAddress).map((move) => ({
+  return moves.filter((move) => move.byAddress && !move.to).map((move) => ({
     signature: move.signature, blockTime: move.blockTime, mint: move.mint, ...describeMint(move.mint, pools),
     direction: move.direction, amount: move.amount, address: move.place,
   }));

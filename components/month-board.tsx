@@ -6,6 +6,7 @@ import type { PositionStatus } from "@/lib/closing";
 import { PositionCard, type CardPosition } from "@/components/position-card";
 
 export type PositionWire = {
+  wallet: string | null;
   nftMint: string;
   pair: string;
   poolId: string | null;
@@ -49,6 +50,7 @@ export function MonthBoard({ positions, summary, title }: { positions: PositionW
   const cards = useMemo(() => positions.map(hydrate), [positions]);
   const minCostMicro = dollarsToMicro(minCost);
   const shown = cards.filter((position) => matches(position, profit, minCostMicro, query));
+  const manyWallets = positions.some((position) => position.wallet != null);
   const filtering = profit !== "all" || minCost.trim() !== "" || query.trim() !== "";
 
   return (
@@ -106,7 +108,7 @@ export function MonthBoard({ positions, summary, title }: { positions: PositionW
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="NVDA or address"
+              placeholder={manyWallets ? "NVDA, address or wallet name" : "NVDA or address"}
               className="mt-2 block w-64 rounded-full border border-line bg-card px-3 py-1 text-ink"
             />
           </label>
@@ -155,7 +157,7 @@ function matches(position: CardPosition, profit: ProfitFilter, minCostMicro: big
 function matchesQuery(position: CardPosition, query: string) {
   const trimmed = query.trim();
   if (!trimmed) return true;
-  if (position.pair.toLowerCase().includes(trimmed.toLowerCase())) return true;
+  if ([position.pair, position.wallet].some((value) => value?.toLowerCase().includes(trimmed.toLowerCase()))) return true;
   return [position.poolId, position.mint0, position.mint1].some((value) => value != null && (value.includes(trimmed) || trimmed.includes(value)));
 }
 
@@ -173,6 +175,7 @@ function micro(value: string | null) {
 
 function hydrate(position: PositionWire): CardPosition {
   return {
+    wallet: position.wallet,
     nftMint: position.nftMint,
     pair: position.pair,
     poolId: position.poolId,

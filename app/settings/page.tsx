@@ -1,7 +1,8 @@
 import { connection } from "next/server";
 import { Suspense } from "react";
+import { OtherWallets } from "@/components/other-wallets";
 import { SettingsForm } from "@/components/settings-form";
-import { getSettings, listSyncYears } from "@/lib/db";
+import { getSettings, listSyncYears, loadOtherWallets } from "@/lib/db";
 import { requireSession } from "@/lib/session";
 import { formatTimestamp } from "@/lib/time";
 
@@ -20,13 +21,15 @@ async function SettingsBody() {
   await requireSession();
   const settings = await getSettings();
   const years = await listSyncYears();
+  const others = await loadOtherWallets();
   return (
     <section>
       <h1 className="text-3xl tracking-tight">Settings</h1>
       <p className="mt-2 max-w-xl text-muted">
-        One wallet. History is read through the Solana RPC proxy and stored in the database. The first sync loads the current calendar year. Opening an earlier year loads only that year.
+        History is read through the Solana RPC proxy and stored in the database. The first sync loads the current calendar year. Opening an earlier year loads only that year.
       </p>
       <SettingsForm wallet={settings.wallet} />
+      {settings.wallet ? <OtherWallets wallets={others} /> : null}
       <div className="mt-8">
         <h2 className="text-lg">Saved years</h2>
         {years.length === 0 ? (

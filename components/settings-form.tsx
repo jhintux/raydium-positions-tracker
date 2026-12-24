@@ -36,7 +36,7 @@ export function SettingsForm({ wallet }: { wallet: string }) {
   return (
     <form onSubmit={onSubmit} className="mt-6 flex max-w-xl flex-col gap-4">
       <label className="flex flex-col gap-1 text-sm">
-        Wallet address
+        Main wallet address
         <input
           value={address}
           onChange={(event) => setAddress(event.target.value)}
@@ -46,7 +46,7 @@ export function SettingsForm({ wallet }: { wallet: string }) {
           className="rounded-xl border border-line bg-card px-3 py-2 text-base"
         />
       </label>
-      <p className="text-sm text-muted">The wallet is stored in the database. Changing it clears the saved history.</p>
+      <p className="text-sm text-muted">The wallet is stored in the database. Changing it clears the saved history of all wallets.</p>
       <button type="submit" disabled={saving} className="w-fit rounded-full bg-ink px-4 py-2 text-sm text-paper disabled:opacity-60">
         {saving ? "Saving…" : "Save"}
       </button>

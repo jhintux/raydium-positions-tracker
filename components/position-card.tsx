@@ -4,6 +4,8 @@ import { statusLabel, type PositionStatus } from "@/lib/closing";
 import { formatUsdc } from "@/lib/format";
 
 export type CardPosition = {
+  /** Name of the wallet it belongs to. Null for the main one. */
+  wallet: string | null;
   nftMint: string;
   pair: string;
   poolId: string | null;
@@ -49,6 +51,7 @@ export function PositionCard({ position }: { position: CardPosition }) {
                 {position.inRange ? "In range" : "Out of range"}
               </span>
             ) : null}
+            {position.wallet ? <span className="text-sm text-muted">{position.wallet}</span> : null}
           </div>
           <p className="mt-1 text-sm text-muted">
             {position.opened} · {position.daysLabel}

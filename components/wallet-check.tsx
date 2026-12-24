@@ -2,8 +2,9 @@ import { ElsewhereForm, RemoveElsewhere } from "@/components/elsewhere";
 import { unexplainedChecks, type HeldElsewhere, type LedgerCheck } from "@/lib/reconcile";
 import { formatRaw, shortAddress } from "@/lib/format";
 import { formatTimestamp } from "@/lib/time";
+import { walletName, type Wallet } from "@/lib/wallets";
 
-export function WalletCheck({ checks: saved, elsewhere }: { checks: LedgerCheck[] | null; elsewhere: HeldElsewhere[] }) {
+export function WalletCheck({ checks: saved, elsewhere, others }: { checks: LedgerCheck[] | null; elsewhere: HeldElsewhere[]; others: Wallet[] }) {
   if (saved == null) {
     return (
       <p className="mt-8 text-sm text-muted">
@@ -32,9 +33,11 @@ export function WalletCheck({ checks: saved, elsewhere }: { checks: LedgerCheck[
         {checks.map((check) => {
           const name = check.symbol ?? shortAddress(check.mint);
           const expected = `${formatRaw(check.expected, check.decimals)} ${name}`;
+          const wallet = walletName(check.wallet, others);
           const actual = formatRaw(check.actual, check.decimals);
           return (
-            <li key={`${check.kind}-${check.mint}-${check.signature ?? ""}`}>
+            <li key={`${check.wallet ?? ""}-${check.kind}-${check.mint}-${check.signature ?? ""}`}>
+              {wallet ? <span className="text-muted">{wallet}: </span> : null}
               {check.kind === "holding" ? (
                 <>
                   The ledger still counts {expected}, but the wallet has {actual}. The rest left without a sale for USDC or SOL, for example to another wallet.

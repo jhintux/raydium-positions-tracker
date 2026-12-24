@@ -6,6 +6,8 @@ import { usdcMicro, type PoolMeta } from "./price";
 
 /** A place where the ledger and the wallet disagree. Amounts are raw token units. */
 export type LedgerCheck = {
+  /** Absent for the main wallet. */
+  wallet?: string;
   kind: "transaction" | "holding";
   mint: string;
   symbol: string | null;
@@ -26,6 +28,7 @@ export function unexplainedChecks(checks: LedgerCheck[], elsewhere: HeldElsewher
 }
 
 type Group = {
+  wallet?: string;
   signature: string;
   blockTime: number;
   events: ParsedEvent[];
@@ -66,6 +69,7 @@ export function unexplainedTransactions(groups: Group[], pools: Map<string, Pool
     if (swapped) continue;
     for (const gap of gaps) {
       checks.push({
+        ...(group.wallet ? { wallet: group.wallet } : {}),
         kind: "transaction",
         mint: gap.mint,
         ...describeMint(gap.mint, pools),

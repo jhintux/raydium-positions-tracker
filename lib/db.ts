@@ -4,6 +4,7 @@ import type { CashFlow, Lot, Match, Sale } from "./ledger";
 import type { BuiltPosition } from "./ledger";
 import type { ParsedEvent } from "./parse";
 import type { StockMove, StockPlace } from "./places";
+import type { Wallet } from "./wallets";
 import type { PoolMeta } from "./price";
 import type { HeldElsewhere, LedgerCheck } from "./reconcile";
 import type { SolPrices } from "./sol";
@@ -194,6 +195,52 @@ export async function loadWalletPnl() {
   };
 }
 
+/** Profit of each wallet, the main one under "". The columns exist whenever another wallet does. */
+export async function loadPnlByWallet() {
+  const rows = await getSql()<Row[]>`
+    select coalesce(p.wallet, '') as wallet, sum(v.profit_micro)::bigint::text as profit_micro
+    from wallet_position_pnl v
+    left join positions p on p.nft_mint = v.nft_mint
+    group by 1
+  `;
+  return new Map(rows.map((row) => [String(row.wallet), big(row.profit_micro)]));
+}
+
+/** Your wallets besides the one in settings. */
+export async function loadOtherWallets(): Promise<Wallet[]> {
+  const { wallet: main } = await getSettings();
+  const rows = await ifTableExists("wallets", async () => await getSql()<Row[]>`select address, name from wallets where address <> ${main} order by name`);
+  return (rows ?? []).map((row) => ({ address: String(row.address), name: String(row.name) }));
+}
+
+export async function saveOtherWallet(wallet: Wallet) {
+  await requireTable("wallets", async () => await getSql()`
+    insert into wallets (address, name) values (${wallet.address}, ${wallet.name})
+    on conflict (address) do update set name = excluded.name
+  `);
+}
+
+/** Its saved transactions stay: some also belong to another wallet, and without this one they count for nothing. */
+export async function deleteOtherWallet(address: string) {
+  await requireTable("wallets", async () => await getSql().begin(async (tx) => {
+    await tx`delete from wallets where address = ${address}`;
+    await tx`delete from wallet_years where address = ${address}`;
+    await tx`delete from positions where wallet = ${address}`;
+  }));
+}
+
+export async function loadWalletYear(address: string, year: number) {
+  const [row] = await getSql()<Row[]>`select newest_block_time, updated_at from wallet_years where address = ${address} and year = ${year}`;
+  return row ? { newestBlockTime: integer(row.newest_block_time), updatedAt: requiredInteger(row.updated_at) } : null;
+}
+
+export async function markWalletYear(address: string, year: number, newestBlockTime: number | null) {
+  await getSql()`
+    insert into wallet_years (address, year, newest_block_time, updated_at) values (${address}, ${year}, ${newestBlockTime}, ${Date.now()})
+    on conflict (address, year) do update set newest_block_time = excluded.newest_block_time, updated_at = excluded.updated_at
+  `;
+}
+
 export async function getSettings(): Promise<Settings> {
   const sql = getSql();
   const [row] = await sql<Row[]>`select wallet from settings where id = ${1}`;
@@ -222,10 +269,12 @@ async function clearHistoryTables(tx: Tx) {
   // cost_overrides and place_names stay: they are typed by hand and keyed by position or address.
   const [added] = await tx<Row[]>`
     select to_regclass('ledger_checks') is not null as checks, to_regclass('held_elsewhere') is not null as elsewhere,
-      to_regclass('stock_places') is not null and to_regclass('stock_moves') is not null as places
+      to_regclass('stock_places') is not null and to_regclass('stock_moves') is not null as places,
+      to_regclass('wallet_years') is not null as wallets
   `;
   if (added?.checks) await tx`delete from ledger_checks`;
   if (added?.elsewhere) await tx`delete from held_elsewhere`;
+  if (added?.wallets) await tx`delete from wallet_years`;
   if (added?.places) {
     await tx`delete from stock_places`;
     await tx`delete from stock_moves`;
@@ -412,7 +461,10 @@ export async function replaceDerived(input: {
         "tick_upper",
       )}`;
     });
+    // The columns come with the table that names your other wallets, so they exist once one is used.
+    const manyWallets = [...input.lots, ...input.positions].some((row) => row.wallet != null);
     const lotRows = input.lots.map((lot) => ({
+      ...(manyWallets ? { wallet: lot.wallet ?? null } : {}),
       id: lot.id,
       nft_mint: lot.nftMint,
       mint: lot.mint,
@@ -428,7 +480,7 @@ export async function replaceDerived(input: {
       signature: lot.signature,
     }));
     await insertChunks(lotRows, Object.keys(lotRows[0] ?? {}), async (slice) => {
-      await tx`insert into lots ${tx(slice, "id", "nft_mint", "mint", "kind", "amount", "remaining", "cost", "cost_remaining", "block_time", "slot", "tx_index", "event_index", "signature")}`;
+      await tx`insert into lots ${tx(slice, "id", "nft_mint", "mint", "kind", "amount", "remaining", "cost", "cost_remaining", "block_time", "slot", "tx_index", "event_index", "signature", ...(manyWallets ? ["wallet"] : []))}`;
     });
     // The column comes with sol_prices, and a sale in SOL is only recorded once that table has its price.
     const paidInSol = input.sales.some((sale) => sale.sol != null);
@@ -494,11 +546,13 @@ export async function replaceDerived(input: {
           updated_at = excluded.updated_at
       `;
       await tx`update positions set liquidity = ${position.liquidity.toString()} where nft_mint = ${position.nftMint}`;
+      if (manyWallets) await tx`update positions set wallet = ${position.wallet ?? null} where nft_mint = ${position.nftMint}`;
     }
   });
 }
 
 export type PositionRecord = {
+  wallet?: string;
   nftMint: string;
   poolId: string | null;
   tickLower: number | null;
@@ -514,6 +568,8 @@ export type PositionRecord = {
   inRange: boolean | null;
   cost: bigint | null;
 };
+
+const walletOf = (row: Row) => (row.wallet ? { wallet: String(row.wallet) } : {});
 
 export async function loadFacts() {
   const sql = getSql();
@@ -547,6 +603,7 @@ export async function loadFacts() {
     const at = `lots ${String(row.id ?? "?")}`;
     const value = (column: string) => requiredBig(readCell(row, column, lotRows.columns), `${at}.${column}`, row);
     return {
+      ...walletOf(row),
       id: requiredInteger(row.id),
       nftMint: String(row.nft_mint),
       mint: String(row.mint),
@@ -604,6 +661,7 @@ export async function loadFacts() {
     const liquidity = readCell(row, "liquidity", positionRows.columns);
     if (liquidity == null) console.error("[ledger] position liquidity missing", String(row.nft_mint ?? ""));
     positions.set(String(row.nft_mint), {
+      ...walletOf(row),
       nftMint: String(row.nft_mint),
       poolId: row.pool_id == null ? null : String(row.pool_id),
       tickLower: integer(row.tick_lower),
@@ -758,12 +816,14 @@ export async function saveStockPlaces(places: StockPlace[], moves: StockMove[]) 
       await lockRebuild(tx);
       await tx`delete from stock_places`;
       await tx`delete from stock_moves`;
+      const manyWallets = places.some((row) => row.wallet != null);
       const placeRows = places.map((row) => ({
+        ...(manyWallets ? { wallet: row.wallet ?? "" } : {}),
         mint: row.mint, symbol: row.symbol, decimals: row.decimals, place: row.place ?? "",
         amount: row.amount.toString(), costed_amount: row.costedAmount.toString(), cost: row.cost.toString(),
       }));
       await insertChunks(placeRows, Object.keys(placeRows[0] ?? {}), async (slice) => {
-        await tx`insert into stock_places ${tx(slice, "mint", "symbol", "decimals", "place", "amount", "costed_amount", "cost")}`;
+        await tx`insert into stock_places ${tx(slice, "mint", "symbol", "decimals", "place", "amount", "costed_amount", "cost", ...(manyWallets ? ["wallet"] : []))}`;
       });
       const moveRows = moves.map((row) => ({
         signature: row.signature, block_time: row.blockTime, mint: row.mint, symbol: row.symbol, decimals: row.decimals,
@@ -780,6 +840,7 @@ export async function saveStockPlaces(places: StockPlace[], moves: StockMove[]) 
 export async function loadStockPlaces(): Promise<StockPlace[] | null> {
   const rows = await ifTableExists("stock_places", async () => await getSql()<Row[]>`select * from stock_places order by place, symbol`);
   return rows?.map((row) => ({
+    ...walletOf(row),
     mint: String(row.mint),
     symbol: row.symbol == null ? null : String(row.symbol),
     decimals: requiredInteger(row.decimals),
@@ -809,7 +870,9 @@ export async function saveChecks(checks: LedgerCheck[]) {
     await getSql().begin(async (tx) => {
       await lockRebuild(tx);
       await tx`delete from ledger_checks`;
+      const manyWallets = checks.some((check) => check.wallet != null);
       const rows = checks.map((check) => ({
+        ...(manyWallets ? { wallet: check.wallet ?? null } : {}),
         kind: check.kind,
         mint: check.mint,
         symbol: check.symbol,
@@ -820,7 +883,7 @@ export async function saveChecks(checks: LedgerCheck[]) {
         actual: check.actual.toString(),
       }));
       await insertChunks(rows, Object.keys(rows[0] ?? {}), async (slice) => {
-        await tx`insert into ledger_checks ${tx(slice, "kind", "mint", "symbol", "decimals", "signature", "block_time", "expected", "actual")}`;
+        await tx`insert into ledger_checks ${tx(slice, "kind", "mint", "symbol", "decimals", "signature", "block_time", "expected", "actual", ...(manyWallets ? ["wallet"] : []))}`;
       });
     });
   });
@@ -830,6 +893,7 @@ export async function saveChecks(checks: LedgerCheck[]) {
 export async function loadChecks(): Promise<LedgerCheck[] | null> {
   const rows = await ifTableExists("ledger_checks", async () => await getSql()<Row[]>`select * from ledger_checks order by block_time nulls first, id`);
   return rows?.map((row) => ({
+    ...walletOf(row),
     kind: row.kind === "holding" ? "holding" : "transaction",
     mint: String(row.mint),
     symbol: row.symbol == null ? null : String(row.symbol),

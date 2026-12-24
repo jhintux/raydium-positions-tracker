@@ -15,7 +15,7 @@ const lot = (id: number, remaining: bigint, costRemaining: bigint | null): Lot =
 
 test("the bot gets exact amounts, unknown costs as null, and only unsold stock", () => {
   const result = exportLedger({
-    wallet: "w", syncedAt: 9,
+    wallet: "w", others: [], syncedAt: 9,
     positions: [position("a"), position("b")],
     costs: new Map([["a", 2_000_000n], ["b", null]]),
     profits: [{ nftMint: "a", profitMicro: -1n }, { nftMint: "b", profitMicro: null }],
