@@ -19,4 +19,10 @@ export const ROUTERS: { id: string; label: string }[] = [
   { id: "routeUGWgWzqBWFcrCfv8tritsqukccJPu3q5GPP3xS", label: "Raydium" },
 ];
 
+/** Programs that hold a wallet's stock for it. What goes in is still owned, at the same cost. */
+export const PLACES: { id: string; label: string }[] = [
+  { id: "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD", label: "Kamino" },
+  { id: "HxbLPNuQD7KKDVQoSQgY1cLMLrsaoseT65Xoczh7zHQW", label: "Nest" },
+];
+
 export const RAYDIUM_API = "https://api-v3.raydium.io";

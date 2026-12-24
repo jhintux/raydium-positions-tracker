@@ -1,5 +1,6 @@
 import type { PositionRecord } from "./db";
 import type { Lot } from "./ledger";
+import type { StockPlace } from "./places";
 import type { PoolMeta } from "./price";
 import { unexplainedChecks, type HeldElsewhere, type LedgerCheck } from "./reconcile";
 
@@ -16,6 +17,7 @@ export function exportLedger(input: {
   pools: Map<string, PoolMeta>;
   checks: LedgerCheck[] | null;
   elsewhere: HeldElsewhere[];
+  places: StockPlace[];
 }) {
   const profits = new Map(input.profits.map((row) => [row.nftMint, row.profitMicro]));
   return {
@@ -48,8 +50,13 @@ export function exportLedger(input: {
         costRemainingMicro: text(lot.costRemaining),
         receivedAt: lot.blockTime,
       })),
-    /** Part of the unsold lots, but not in the wallet, so it cannot be sold from there. */
-    heldElsewhere: input.elsewhere.map((note) => ({ mint: note.mint, amount: note.amount.toString(), place: note.place })),
+    /** Bought stock in the wallet. `costMicro` covers `costedAmount`; the unsold lots above do not include it. */
+    boughtStock: input.places.filter((row) => row.place == null).map(placeRow),
+    /** Owned but not in the wallet, so it cannot be sold from there. Unsold lots can be part of it. */
+    heldElsewhere: [
+      ...input.places.filter((row) => row.place != null).map((row) => ({ ...placeRow(row), place: row.place })),
+      ...input.elsewhere.map((note) => ({ mint: note.mint, amount: note.amount.toString(), costedAmount: "0", costMicro: null, place: note.place })),
+    ],
     differences: input.checks
       ? unexplainedChecks(input.checks, input.elsewhere).map((check) => ({ ...check, expected: check.expected.toString(), actual: check.actual.toString() }))
       : null,
@@ -59,3 +66,10 @@ export function exportLedger(input: {
 function text(value: bigint | null | undefined) {
   return value == null ? null : value.toString();
 }
+
+const placeRow = (row: StockPlace) => ({
+  mint: row.mint,
+  amount: row.amount.toString(),
+  costedAmount: row.costedAmount.toString(),
+  costMicro: row.costedAmount === 0n ? null : row.cost.toString(),
+});

@@ -68,7 +68,7 @@ export function unexplainedTransactions(groups: Group[], pools: Map<string, Pool
       checks.push({
         kind: "transaction",
         mint: gap.mint,
-        ...describe(gap.mint, pools),
+        ...describeMint(gap.mint, pools),
         signature: group.signature,
         blockTime: group.blockTime,
         expected: gap.want,
@@ -94,12 +94,12 @@ export function missingHoldings(lots: Lot[], balances: Map<string, bigint>, pool
     if (expected <= actual) continue;
     const value = [...pools.values()].map((pool) => usdcMicro(pool, mint, expected - actual, pool.sqrtPriceX64, solPrice)).find((micro) => micro != null);
     if (value != null && value < DUST_MICRO) continue;
-    checks.push({ kind: "holding", mint, ...describe(mint, pools), signature: null, blockTime: null, expected, actual });
+    checks.push({ kind: "holding", mint, ...describeMint(mint, pools), signature: null, blockTime: null, expected, actual });
   }
   return checks;
 }
 
-function describe(mint: string, pools: Map<string, PoolMeta>) {
+export function describeMint(mint: string, pools: Map<string, PoolMeta>) {
   for (const pool of pools.values()) {
     if (pool.mint0 === mint) return { symbol: pool.symbol0, decimals: pool.decimals0 ?? 0 };
     if (pool.mint1 === mint) return { symbol: pool.symbol1, decimals: pool.decimals1 ?? 0 };

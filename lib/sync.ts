@@ -7,6 +7,7 @@ import {
   getSettings,
   getSyncYear,
   loadCostOverrides,
+  loadPlaceNames,
   loadPools,
   loadSolPrices,
   markMissingClosed,
@@ -16,12 +17,14 @@ import {
   saveChecks,
   savePools,
   saveSolPrice,
+  saveStockPlaces,
   upsertTransaction,
 } from "./db";
 import { fetchYear, solanaRpcUrl } from "./helius";
-import { buildLedger, linkEvents, salesForTransactions, solMinutes, stockMintsOf } from "./ledger";
+import { buildLedger, linkEvents, salesForTransactions, solMinutes, stockActivity, stockMintsOf } from "./ledger";
 import { refreshOpenPositions } from "./live";
 import { parseTransaction, type ParsedEvent } from "./parse";
+import { addressMoves, nameMoves, stockPlaces } from "./places";
 import { fetchPoolAccounts, fetchPoolNames, mergePool, rpcConnection } from "./pools";
 import type { PoolMeta } from "./price";
 import { fetchSolPrice, isSol, latestSolPrice, minuteOf, type SolPrices } from "./sol";
@@ -93,6 +96,8 @@ async function rebuild(wallet: string) {
     txIndex: number;
     blockTime: number;
     router: string | null;
+    place: string | null;
+    others: { owner: string; mint: string; delta: bigint }[];
   }[] = [];
   const decimals = new Map<string, number>([[USDC_MINT, 6]]);
   for (const row of await eachRawTransaction()) {
@@ -135,16 +140,19 @@ async function rebuild(wallet: string) {
   const stockMints = stockMintsOf(pools.values());
   const { prices, missing } = await solPricesFor(solMinutes(groups, pools, stockMints));
   const sales = salesForTransactions(groups, pools, stockMints, prices);
-  const ledger = buildLedger(events, sales, pools, await loadCostOverrides(), prices);
+  const { buys, moves } = stockActivity(groups, pools, stockMints, prices);
+  const namedMoves = nameMoves(moves, await loadPlaceNames());
+  const { held, ...ledger } = buildLedger(events, sales, pools, await loadCostOverrides(), prices, { buys, moves: namedMoves });
   await replaceDerived({ ...ledger, events });
   await positionCosts(ledger.positions);
+  await saveStockPlaces(stockPlaces(held, namedMoves, pools, currentSolPrice(prices)), addressMoves(moves, pools));
 
   let liveNote = "Live positions were not refreshed.";
   try {
     const live = await refreshOpenPositions(wallet);
     await savePools(live.pools.map((pool) => mergePool(pool.id, pool, names.get(pool.id), pools.get(pool.id))));
     await markMissingClosed(live.heldMints);
-    await saveChecks([...unexplainedTransactions(groups, pools), ...missingHoldings(ledger.lots, live.balances, pools, currentSolPrice(prices))]);
+    await saveChecks([...unexplainedTransactions(groups, pools), ...missingHoldings(held.filter((lot) => !lot.place), live.balances, pools, currentSolPrice(prices))]);
     liveNote = `${live.pools.length.toLocaleString("en-US")} open pool prices refreshed.`;
   } catch (error) {
     console.error("[sync] live positions failed", error);

@@ -22,9 +22,9 @@ npm run dev
 
 Open the app, enter the wallet if it is not already saved, then open the current month. A later sync of the current year asks only for transactions newer than the saved block time. Opening an earlier year loads only that year.
 
-Stock that moves from one position to another keeps its original cost. To set a position's cost by hand, use the form at the bottom of its page.
+Stock that moves from one position to another keeps its original cost, and stock bought with USDC or SOL goes in at what it cost. Bought stock that never enters a position is not part of the profit. To set a position's cost by hand, use the form at the bottom of its page.
 
-The month page compares the ledger with the wallet after each sync that finds new transactions and lists any difference. Stock you still own somewhere else, for example as collateral, can be noted there so it stops being listed.
+The month page compares the ledger with the wallet after each sync that finds new transactions and lists any difference. Stock sent to a lending program the ledger knows (`PLACES` in `lib/constants.ts`) or to another address stays yours at the same cost until it comes back. The page asks for a name the first time it sees an address. Give two addresses of the same exchange the same name and they count as one place. Liquidations happen inside a program and are not seen yet.
 
 In pools against SOL, and when stock is sold for SOL, the SOL counts in dollars at its price in that minute. The price comes from Coinbase's public market data, is saved once, and the request holds only a time. Position pages also show what the same SOL is worth now, which never changes the profit. If a price is missing, the profit stays unknown until a later sync finds it.
 

@@ -1,7 +1,8 @@
 import { after } from "next/server";
 import { botKeyMatches } from "@/lib/auth";
-import { getSettings, listSyncYears, loadChecks, loadCosts, loadElsewhere, loadFacts } from "@/lib/db";
+import { getSettings, listSyncYears, loadChecks, loadCosts, loadElsewhere, loadFacts, loadStockPlaces } from "@/lib/db";
 import { exportLedger } from "@/lib/export";
+import { notesInUse } from "@/lib/places";
 import { presentPosition } from "@/lib/present";
 import { refreshInBackground, refreshSolPrice } from "@/lib/sync";
 
@@ -18,7 +19,8 @@ export async function GET(request: Request) {
   const costs = await loadCosts();
   const years = await listSyncYears();
   const checks = await loadChecks();
-  const elsewhere = await loadElsewhere();
+  const elsewhere = notesInUse(await loadElsewhere(), checks);
+  const places = await loadStockPlaces();
   after(refreshInBackground);
   for (const [nft, cost] of costs) {
     const position = facts.positions.get(nft);
@@ -37,6 +39,7 @@ export async function GET(request: Request) {
       pools: facts.pools,
       checks,
       elsewhere,
+      places: places ?? [],
     }),
     { headers: { "cache-control": "no-store" } },
   );

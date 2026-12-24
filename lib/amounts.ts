@@ -59,6 +59,25 @@ export function inferSolSales(input: {
   return shareOut(soldStock(input, USDC_MINT), received).map((row) => ({ mint: row.mint, amount: row.amount, sol: row.paid }));
 }
 
+/** Stock that reached the wallet from outside the positions, with the USDC or SOL that paid for it. */
+export function inferBuys(input: {
+  stockMints: string[];
+  deltas: Map<string, bigint>;
+  clmmNet: Map<string, bigint>;
+  sol: bigint;
+}) {
+  const bought: { mint: string; amount: bigint }[] = [];
+  for (const mint of input.stockMints) {
+    const extra = (input.deltas.get(mint) ?? 0n) - (input.clmmNet.get(mint) ?? 0n);
+    if (extra > 0n) bought.push({ mint, amount: extra });
+  }
+  const usdc = (input.clmmNet.get(USDC_MINT) ?? 0n) - (input.deltas.get(USDC_MINT) ?? 0n);
+  if (usdc > 0n) return shareOut(bought, usdc).map((row) => ({ mint: row.mint, amount: row.amount, usdc: row.paid }));
+  const sol = usdc === 0n ? -solOutside(input.sol, input.clmmNet) : 0n;
+  if (sol <= 0n) return [];
+  return shareOut(bought, sol).map((row) => ({ mint: row.mint, amount: row.amount, sol: row.paid }));
+}
+
 function soldStock(input: { stockMints: string[]; deltas: Map<string, bigint>; clmmNet: Map<string, bigint> }, usdcMint: string) {
   const sold: { mint: string; amount: bigint }[] = [];
   for (const mint of input.stockMints) {
