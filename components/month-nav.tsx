@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { monthName } from "@/lib/time";
 
-export function MonthNav({ year, month, now }: { year: number; month: number; now: Date }) {
-  const nowYear = now.getFullYear();
-  const nowMonth = now.getMonth() + 1;
+export function MonthNav({ year, month, today }: { year: number; month: number; today: { year: number; month: number } }) {
+  const nowYear = today.year;
+  const nowMonth = today.month;
   const lastMonth = year === nowYear ? nowMonth : 12;
   const months = Array.from({ length: lastMonth }, (_, index) => lastMonth - index);
   return (

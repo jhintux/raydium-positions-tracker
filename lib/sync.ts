@@ -23,16 +23,17 @@ import { parseTransaction, type ParsedEvent } from "./parse";
 import { fetchPoolAccounts, fetchPoolNames, mergePool, rpcConnection } from "./pools";
 import type { PoolMeta } from "./price";
 import { missingHoldings, unexplainedTransactions } from "./reconcile";
-import { syncIsDue, yearIsFinal, yearWindow } from "./time";
+import { limaParts, syncIsDue, yearIsFinal, yearStart, yearWindow } from "./time";
 
 export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boolean } = {}) {
   const settings = await getSettings();
   if (!settings.wallet) throw new Error("Add a wallet in Settings first.");
   solanaRpcUrl();
   const now = new Date();
-  if (year > now.getFullYear()) throw new Error("That year has not started.");
+  const currentYear = limaParts(now).year;
+  if (year > currentYear) throw new Error("That year has not started.");
   const existing = await getSyncYear(year);
-  if (existing && year < now.getFullYear() && yearIsFinal(year, existing.updatedAt)) {
+  if (existing && year < currentYear && yearIsFinal(year, existing.updatedAt)) {
     return { year, fetched: 0, stored: existing.txCount, message: `${year} is already saved.` };
   }
 
@@ -40,7 +41,7 @@ export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boole
   const rows = await fetchYear(settings.wallet, year, existing?.newestBlockTime ?? null);
   console.info(`[sync] ${year} fetched ${rows.length} transactions`);
   const window = yearWindow(year, now);
-  const yearEnd = Math.floor(new Date(year + 1, 0, 1).getTime() / 1000);
+  const yearEnd = yearStart(year + 1);
   const storedBefore = await countTransactions(window.gte, yearEnd);
   let newest = existing?.newestBlockTime ?? null;
   for (const row of rows) {
@@ -70,6 +71,13 @@ export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boole
     ? `${year} is up to date. ${rebuilt}`
     : `Saved ${rows.length.toLocaleString("en-US")} transactions for ${year}. ${rebuilt}`;
   return { year, fetched: rows.length, stored, message };
+}
+
+/** Recalculates the ledger from saved transactions, without fetching new ones. */
+export async function rebuildSaved() {
+  const { wallet } = await getSettings();
+  if (!wallet) throw new Error("Add a wallet in Settings first.");
+  return rebuild(wallet);
 }
 
 async function rebuild(wallet: string) {
@@ -173,7 +181,7 @@ export function refreshInBackground() {
 async function syncHistoryIfStale(closePending: boolean) {
   const nowMs = Date.now();
   if (!process.env.SOLANA_RPC_URL?.trim() || nowMs - lastFailure < 60_000) return;
-  const current = new Date(nowMs).getFullYear();
+  const current = limaParts(new Date(nowMs)).year;
   for (const year of [current - 1, current]) {
     const saved = await getSyncYear(year);
     if (!saved) continue;

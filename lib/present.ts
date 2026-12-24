@@ -5,7 +5,7 @@ import { formatRaw, formatUsdc, joinAmounts, shortAddress } from "./format";
 import type { CashFlow, Lot, Match } from "./ledger";
 import type { ParsedEvent } from "./parse";
 import { usdcMicro, type PoolMeta } from "./price";
-import { daysOpen, formatDay, formatTimestamp, inMonth, monthTitle } from "./time";
+import { daysOpen, formatDay, formatTimestamp, inMonth, limaParts, monthTitle } from "./time";
 
 export type TimelineItem = {
   time: number;
@@ -78,7 +78,8 @@ export function presentMonth(facts: Facts, year: number, month: number, now = ne
   for (const match of facts.matches) {
     if (inMonth(match.blockTime, year, month)) ids.add(match.nftMint);
   }
-  if (now.getFullYear() === year && now.getMonth() + 1 === month) {
+  const today = limaParts(now);
+  if (today.year === year && today.month === month) {
     for (const position of facts.positions.values()) {
       if (position.status !== "closed") ids.add(position.nftMint);
     }

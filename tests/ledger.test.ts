@@ -8,7 +8,7 @@ import { buildLedger } from "../lib/ledger";
 import { parseTransaction, type ParsedEvent } from "../lib/parse";
 import { presentMonth } from "../lib/present";
 import { tokenPriceInUsdc, type PoolMeta } from "../lib/price";
-import { inMonth } from "../lib/time";
+import { inMonth, limaParts } from "../lib/time";
 
 const STOCK = "So11111111111111111111111111111111111111112";
 const NFT = "2QdhepnKRTLjjSqPL1PtKNwqrUkoLee5Gqs8bvZhRdMv";
@@ -92,7 +92,7 @@ describe("ledger", () => {
     assert.equal(ledger.matches[0]?.lotKind, "fee");
     assert.equal(ledger.matches[0]?.usdc, 150_000n);
     assert.equal(ledger.cashFlows.find((row) => row.kind === "usdc_principal")?.cost, 2_000_000n);
-    const when = inMonth(1_700_000_100, new Date(1_700_000_100 * 1000).getFullYear(), new Date(1_700_000_100 * 1000).getMonth() + 1);
+    const when = inMonth(1_700_000_100, 2023, 11);
     assert.equal(when, true);
     const facts = {
       events: [open, collect, remove],
@@ -104,8 +104,8 @@ describe("ledger", () => {
       pools: new Map([[POOL, pool]]),
       costs: new Map([[NFT, ledger.positions[0]?.cost ?? null]]),
     };
-    const parts = new Date(1_700_000_150 * 1000);
-    const month = presentMonth(facts, parts.getFullYear(), parts.getMonth() + 1, parts);
+    const now = new Date(1_700_000_150 * 1000);
+    const month = presentMonth(facts, limaParts(now).year, limaParts(now).month, now);
     assert.equal(month.feeSaleMicro, 150_000n);
     assert.equal(month.positions.length, 1);
   });

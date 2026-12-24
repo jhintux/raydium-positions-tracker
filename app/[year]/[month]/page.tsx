@@ -13,6 +13,7 @@ import { getSettings, getSyncYear, loadChecks, loadCosts, loadFacts, loadWalletP
 import { openedLabel, presentMonth } from "@/lib/present";
 import { requireSession } from "@/lib/session";
 import { refreshInBackground } from "@/lib/sync";
+import { limaParts } from "@/lib/time";
 
 export const instant = false;
 export const maxDuration = 300;
@@ -32,6 +33,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
   const year = Number(yearText);
   const month = Number(monthText);
   const now = new Date();
+  const today = limaParts(now);
   if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12 || year < 2020 || year > 2100) {
     notFound();
   }
@@ -44,11 +46,11 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
     );
   }
   const walletPnl = await loadWalletPnl();
-  if (year > now.getFullYear() || (year === now.getFullYear() && month > now.getMonth() + 1)) {
+  if (year > today.year || (year === today.year && month > today.month)) {
     return (
       <>
         <GlobalPnl profitMicro={walletPnl.profitMicro} unknownPositions={walletPnl.unknownPositions} />
-        <MonthNav year={year} month={month} now={now} />
+        <MonthNav year={year} month={month} today={today} />
         <p>That month has not started.</p>
       </>
     );
@@ -58,8 +60,8 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
     return (
       <>
         <GlobalPnl profitMicro={walletPnl.profitMicro} unknownPositions={walletPnl.unknownPositions} />
-        <MonthNav year={year} month={month} now={now} />
-        {year === now.getFullYear() ? (
+        <MonthNav year={year} month={month} today={today} />
+        {year === today.year ? (
           <section className="rounded-2xl border border-line bg-card p-6">
             <h1 className="text-3xl tracking-tight">Sync {year}</h1>
             <p className="mt-2 max-w-xl text-muted">
@@ -89,16 +91,16 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
   return (
     <>
       <GlobalPnl profitMicro={walletPnl.profitMicro} unknownPositions={walletPnl.unknownPositions} />
-      <MonthNav year={year} month={month} now={now} />
+      <MonthNav year={year} month={month} today={today} />
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl tracking-tight">{view.title}</h1>
           <p className="mt-1 text-sm text-muted">
             {saved.txCount.toLocaleString("en-US")} transactions saved for {year}.
-            {year === now.getFullYear() ? " New ones are fetched when you open this page, at most every 10 minutes." : ""}
+            {year === today.year ? " New ones are fetched when you open this page, at most every 10 minutes." : ""}
           </p>
         </div>
-        {year === now.getFullYear() ? <SyncButton year={year} label="Sync new transactions" /> : null}
+        {year === today.year ? <SyncButton year={year} label="Sync new transactions" /> : null}
       </div>
       <MonthBoard
         title={view.title}
