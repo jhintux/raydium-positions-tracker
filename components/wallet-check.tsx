@@ -37,7 +37,7 @@ export function WalletCheck({ checks: saved, elsewhere }: { checks: LedgerCheck[
             <li key={`${check.kind}-${check.mint}-${check.signature ?? ""}`}>
               {check.kind === "holding" ? (
                 <>
-                  The ledger still counts {expected}, but the wallet has {actual}. The rest left without a USDC sale, for example to another wallet.
+                  The ledger still counts {expected}, but the wallet has {actual}. The rest left without a sale for USDC or SOL, for example to another wallet.
                   <ElsewhereForm mint={check.mint} name={name} />
                 </>
               ) : (

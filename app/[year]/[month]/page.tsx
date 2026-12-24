@@ -12,7 +12,7 @@ import type { PositionView } from "@/lib/present";
 import { getSettings, getSyncYear, loadChecks, loadCosts, loadElsewhere, loadFacts, loadWalletPnl } from "@/lib/db";
 import { openedLabel, presentMonth } from "@/lib/present";
 import { requireSession } from "@/lib/session";
-import { refreshInBackground } from "@/lib/sync";
+import { refreshInBackground, refreshSolPrice } from "@/lib/sync";
 import { limaParts } from "@/lib/time";
 
 export const instant = false;
@@ -45,6 +45,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
       </p>
     );
   }
+  await refreshSolPrice();
   const walletPnl = await loadWalletPnl();
   if (year > today.year || (year === today.year && month > today.month)) {
     return (

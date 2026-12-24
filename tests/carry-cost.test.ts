@@ -6,7 +6,7 @@ import type { ParsedEvent } from "../lib/parse";
 import { presentPosition } from "../lib/present";
 import type { PoolMeta } from "../lib/price";
 
-const STOCK = "So11111111111111111111111111111111111111112";
+const STOCK = "FjuBy7jjf9DXj9d3R7cHpvcnoFW2iQxf7F7P3vqx4Jza";
 const POOL = "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv";
 const DOLLAR = 1_000_000n;
 

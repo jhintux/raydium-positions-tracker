@@ -114,12 +114,12 @@ export function MonthBoard({ positions, summary, title }: { positions: PositionW
       ) : null}
       <section className="mb-6 grid gap-3 sm:grid-cols-4">
         <Summary label="Realized this month" value={<Money micro={summary.realizedMicro} signed />} />
-        <Summary label="USDC fees" value={<Money micro={summary.feeMicro} />} />
+        <Summary label="USDC and SOL fees" value={<Money micro={summary.feeMicro} />} />
         <Summary label="Fee sales" value={<Money micro={summary.feeSaleMicro} />} />
         <Summary label="Principal result" value={<Money micro={summary.principalMicro} signed />} />
       </section>
       <p className="mb-4 max-w-3xl text-sm text-muted">
-        Realized profit is USDC fees collected, USDC received for fee tokens sold, and the result of principal withdrawn or sold, all dated in this month. Open positions still show their unrealized value on the row. When two positions pay the same stock, the oldest unsold fee is treated as sold first.
+        Realized profit is USDC and SOL fees collected, what fee tokens sold for, and the result of principal withdrawn or sold, all dated in this month. SOL counts at its price when you received it. Open positions still show their unrealized value on the row. When two positions pay the same stock, the oldest unsold fee is treated as sold first.
       </p>
       {shown.length === 0 ? (
         <p className="rounded-2xl border border-dashed border-line p-6 text-muted">

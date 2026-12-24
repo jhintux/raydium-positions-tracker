@@ -5,6 +5,7 @@ import type { BuiltPosition } from "./ledger";
 import type { ParsedEvent } from "./parse";
 import type { PoolMeta } from "./price";
 import type { HeldElsewhere, LedgerCheck } from "./reconcile";
+import type { SolPrices } from "./sol";
 
 type Sql = postgres.Sql;
 type Tx = postgres.TransactionSql;
@@ -423,6 +424,8 @@ export async function replaceDerived(input: {
     await insertChunks(lotRows, Object.keys(lotRows[0] ?? {}), async (slice) => {
       await tx`insert into lots ${tx(slice, "id", "nft_mint", "mint", "kind", "amount", "remaining", "cost", "cost_remaining", "block_time", "slot", "tx_index", "event_index", "signature")}`;
     });
+    // The column comes with sol_prices, and a sale in SOL is only recorded once that table has its price.
+    const paidInSol = input.sales.some((sale) => sale.sol != null);
     const saleRows = input.sales.map((sale) => ({
       id: sale.id,
       signature: sale.signature,
@@ -433,9 +436,10 @@ export async function replaceDerived(input: {
       amount: sale.amount.toString(),
       usdc: sale.usdc.toString(),
       router: sale.router,
+      ...(paidInSol ? { sol: text(sale.sol ?? null) } : {}),
     }));
     await insertChunks(saleRows, Object.keys(saleRows[0] ?? {}), async (slice) => {
-      await tx`insert into sales ${tx(slice, "id", "signature", "block_time", "slot", "tx_index", "mint", "amount", "usdc", "router")}`;
+      await tx`insert into sales ${tx(slice, "id", "signature", "block_time", "slot", "tx_index", "mint", "amount", "usdc", "router", ...(paidInSol ? ["sol"] : []))}`;
     });
     const matchRows = input.matches.map((match) => ({
       sale_id: match.saleId,
@@ -585,6 +589,8 @@ export async function loadFacts() {
     signature: String(row.signature),
     router: row.router == null ? null : String(row.router),
     mint: String(row.mint),
+    amount: requiredBig(row.amount, `sales ${String(row.id)}.amount`, row),
+    sol: big(row.sol),
   }));
   const positions = new Map<string, PositionRecord>();
   const positionRows = await sql<Row[]>`select * from positions` as SqlRows;
@@ -608,7 +614,7 @@ export async function loadFacts() {
       cost: null,
     });
   }
-  return { events, lots, matches, cashFlows, sales, positions, pools: await loadPools() };
+  return { events, lots, matches, cashFlows, sales, positions, pools: await loadPools(), solPrices: await loadSolPrices() };
 }
 
 export async function positionCosts(positions: BuiltPosition[]) {
@@ -641,6 +647,24 @@ async function ifTableExists<T>(table: string, run: () => Promise<T>) {
     console.error(`[ledger] ${table} does not exist. Run supabase/migrations/ledger.sql.`);
     return null;
   }
+}
+
+/** Saved SOL prices by minute. Empty when the table is missing, which leaves SOL pools without a profit. */
+export async function loadSolPrices(): Promise<SolPrices> {
+  const rows = await ifTableExists("sol_prices", async () => await getSql()<Row[]>`select minute, price from sol_prices`);
+  return new Map((rows ?? []).map((row) => [requiredInteger(row.minute), requiredBig(row.price, "sol_prices.price", row)]));
+}
+
+/** False when the table is missing, so callers do not count with a price that will be gone on the next read. */
+export async function saveSolPrice(minute: number, price: bigint) {
+  const saved = await ifTableExists("sol_prices", async () => {
+    await getSql()`
+      insert into sol_prices (minute, price) values (${minute}, ${price.toString()})
+      on conflict (minute) do nothing
+    `;
+    return true;
+  });
+  return saved === true;
 }
 
 /** Costs set by hand, in micro USDC, for a position's total deposits. */

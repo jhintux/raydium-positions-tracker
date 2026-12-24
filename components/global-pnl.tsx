@@ -9,7 +9,7 @@ export function GlobalPnl({ profitMicro, unknownPositions }: { profitMicro: bigi
       </p>
       <p className="mt-1 text-sm text-muted">
         All saved history for this wallet.
-        {unknownPositions > 0 ? ` ${unknownPositions.toLocaleString("en-US")} positions still have an unknown profit.` : ""}
+        {unknownPositions > 0 ? ` ${unknownPositions === 1 ? "1 position still has" : `${unknownPositions.toLocaleString("en-US")} positions still have`} an unknown profit.` : ""}
       </p>
     </div>
   );

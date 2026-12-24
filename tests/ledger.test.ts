@@ -10,7 +10,7 @@ import { presentMonth } from "../lib/present";
 import { tokenPriceInUsdc, type PoolMeta } from "../lib/price";
 import { inMonth, limaParts } from "../lib/time";
 
-const STOCK = "So11111111111111111111111111111111111111112";
+const STOCK = "FjuBy7jjf9DXj9d3R7cHpvcnoFW2iQxf7F7P3vqx4Jza";
 const NFT = "2QdhepnKRTLjjSqPL1PtKNwqrUkoLee5Gqs8bvZhRdMv";
 const POOL = "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv";
 const WALLET = "11111111111111111111111111111111";

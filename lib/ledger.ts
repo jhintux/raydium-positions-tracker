@@ -1,7 +1,8 @@
-import { inferSales } from "./amounts";
+import { inferSales, inferSolSales } from "./amounts";
 import { USDC_MINT } from "./constants";
 import type { ParsedEvent } from "./parse";
 import { usdcMicro, type PoolMeta } from "./price";
+import { isSol, minuteOf, solPriceAt, solValue, type SolPrices } from "./sol";
 
 export type SaleInput = {
   signature: string;
@@ -10,7 +11,10 @@ export type SaleInput = {
   blockTime: number;
   mint: string;
   amount: bigint;
+  /** What the sale paid. SOL counts at its price in that minute. */
   usdc: bigint;
+  /** Lamports received, when the sale was paid in SOL. */
+  sol?: bigint | null;
   router: string | null;
 };
 
@@ -92,20 +96,50 @@ function before(a: readonly number[], b: readonly number[]) {
   return false;
 }
 
+type SaleGroup = {
+  events: ParsedEvent[];
+  deltas: { mint: string; delta: bigint }[];
+  sol: bigint;
+  signature: string;
+  slot: number;
+  txIndex: number;
+  blockTime: number;
+  router: string | null;
+};
+
+/** Minutes whose SOL price the ledger needs: activity in SOL pools, and stock sold for SOL. */
+export function solMinutes(groups: SaleGroup[], pools: Map<string, PoolMeta>, stockMints: string[]) {
+  const minutes = new Set<number>();
+  for (const { group, solSales } of inferredSales(groups, pools, stockMints)) {
+    if (solSales.length > 0) minutes.add(minuteOf(group.blockTime));
+    for (const event of group.events) {
+      const pool = event.poolId ? pools.get(event.poolId) : undefined;
+      if (isSol(event.mint0 ?? pool?.mint0) || isSol(event.mint1 ?? pool?.mint1)) minutes.add(minuteOf(event.blockTime));
+    }
+  }
+  return minutes;
+}
+
 export function salesForTransactions(
-  groups: {
-    events: ParsedEvent[];
-    deltas: { mint: string; delta: bigint }[];
-    signature: string;
-    slot: number;
-    txIndex: number;
-    blockTime: number;
-    router: string | null;
-  }[],
+  groups: SaleGroup[],
   pools: Map<string, PoolMeta>,
   stockMints: string[],
+  solPrices: SolPrices = new Map(),
 ) {
   const sales: SaleInput[] = [];
+  for (const { group, usdcSales, solSales } of inferredSales(groups, pools, stockMints)) {
+    const base = { signature: group.signature, slot: group.slot, txIndex: group.txIndex, blockTime: group.blockTime, router: group.router };
+    for (const sale of usdcSales) sales.push({ ...sale, ...base });
+    for (const sale of solSales) {
+      const usdc = solValue(sale.sol, solPriceAt(solPrices, group.blockTime));
+      // Without a price the stock stays unsold, and the wallet check then lists it.
+      if (usdc != null) sales.push({ ...sale, usdc, ...base });
+    }
+  }
+  return sales;
+}
+
+function* inferredSales(groups: SaleGroup[], pools: Map<string, PoolMeta>, stockMints: string[]) {
   for (const group of groups) {
     const clmmNet = new Map<string, bigint>();
     const add = (mint: string | null, amount: bigint) => {
@@ -121,11 +155,12 @@ export function salesForTransactions(
       add(mint1, sign * (event.amount1 + event.fee1));
     }
     const deltas = new Map(group.deltas.map((row) => [row.mint, row.delta]));
-    for (const sale of inferSales({ stockMints, deltas, clmmNet, usdcMint: USDC_MINT })) {
-      sales.push({ ...sale, signature: group.signature, slot: group.slot, txIndex: group.txIndex, blockTime: group.blockTime, router: group.router });
-    }
+    yield {
+      group,
+      usdcSales: inferSales({ stockMints, deltas, clmmNet, usdcMint: USDC_MINT }),
+      solSales: inferSolSales({ stockMints, deltas, clmmNet, sol: group.sol }),
+    };
   }
-  return sales;
 }
 
 export function linkEvents(events: ParsedEvent[], pools: Map<string, PoolMeta>) {
@@ -157,7 +192,7 @@ export function stockMintsOf(pools: Iterable<PoolMeta>) {
   const mints = new Set<string>();
   for (const pool of pools) {
     for (const mint of [pool.mint0, pool.mint1]) {
-      if (mint && mint !== USDC_MINT) mints.add(mint);
+      if (mint && mint !== USDC_MINT && !isSol(mint)) mints.add(mint);
     }
   }
   return [...mints];
@@ -168,6 +203,7 @@ export function buildLedger(
   salesIn: SaleInput[],
   pools: Map<string, PoolMeta>,
   costOverrides: Map<string, bigint> = new Map(),
+  solPrices: SolPrices = new Map(),
 ) {
   const orderedEvents = linkEvents(events, pools);
   const overrides = planOverrides(orderedEvents, costOverrides);
@@ -223,6 +259,7 @@ export function buildLedger(
     if (event.tickLower != null) state.tickLower = event.tickLower;
     if (event.tickUpper != null) state.tickUpper = event.tickUpper;
     const pool = event.poolId ? pools.get(event.poolId) : undefined;
+    const solPrice = solPriceAt(solPrices, event.blockTime);
 
     if (event.kind === "open" || event.kind === "add") {
       if (event.kind === "open" && state.openedAt == null) {
@@ -234,7 +271,7 @@ export function buildLedger(
       }
       state.liquidity += event.liquidity;
       // Always runs, so the moved stock leaves its old position even when this cost is set by hand.
-      const paid = depositCost(event, pool, lots, (moved) => {
+      const paid = depositCost(event, pool, lots, solPrice, (moved) => {
         const source = ensure(moved.nftMint);
         if (moved.cost == null) source.depositedCost = null;
         else if (moved.cost > 0n) cashFlows.push({ ...moved, cost: moved.cost, amount: moved.cost, kind: "stock_moved" });
@@ -266,9 +303,13 @@ export function buildLedger(
     const mint0 = pool?.mint0 ?? event.mint0;
     const mint1 = pool?.mint1 ?? event.mint1;
     if (!mint0 || !mint1) continue;
-    const shares = pool ? splitCost(pool, event, released) : { cost0: null, cost1: null };
-    recordSide(event, mint0, event.amount0, event.fee0, shares.cost0, lots, cashFlows, () => lotId++);
-    recordSide(event, mint1, event.amount1, event.fee1, shares.cost1, lots, cashFlows, () => lotId++);
+    const shares = pool ? splitCost(pool, event, released, solPrice) : { cost0: null, cost1: null };
+    const cashValue = (mint: string, raw: bigint) => {
+      if (mint === USDC_MINT) return raw;
+      return isSol(mint) && pool ? usdcMicro(pool, mint, raw, event.sqrtPriceX64, solPrice) : null;
+    };
+    recordSide(event, mint0, event.amount0, event.fee0, shares.cost0, cashValue, lots, cashFlows, () => lotId++);
+    recordSide(event, mint1, event.amount1, event.fee1, shares.cost1, cashValue, lots, cashFlows, () => lotId++);
   }
 
   const positions: BuiltPosition[] = [...working.entries()].map(([nftMint, state]) => ({
@@ -292,7 +333,7 @@ type Moved = Pick<CashFlow, "nftMint" | "signature" | "blockTime" | "slot" | "tx
  * What a deposit cost. Stock from earlier positions keeps its original cost, withdrawn stock
  * first and harvested fees last; only stock the ledger did not hold is priced at the deposit.
  */
-function depositCost(event: ParsedEvent, pool: PoolMeta | undefined, lots: Lot[], onMove: (moved: Moved) => void) {
+function depositCost(event: ParsedEvent, pool: PoolMeta | undefined, lots: Lot[], solPrice: bigint | null, onMove: (moved: Moved) => void) {
   const mint0 = pool?.mint0 ?? event.mint0;
   const mint1 = pool?.mint1 ?? event.mint1;
   let total: bigint | null = mint0 && mint1 ? 0n : null;
@@ -302,7 +343,7 @@ function depositCost(event: ParsedEvent, pool: PoolMeta | undefined, lots: Lot[]
   for (const [mint, amount] of [[mint0, event.amount0], [mint1, event.amount1]] as const) {
     if (!mint || amount === 0n) continue;
     let left = amount;
-    if (mint !== USDC_MINT) {
+    if (mint !== USDC_MINT && !isSol(mint)) {
       for (const lot of heldLots(lots, mint, ["principal", "fee"])) {
         if (left === 0n) break;
         const taken = takeFromLot(lot, left);
@@ -311,7 +352,7 @@ function depositCost(event: ParsedEvent, pool: PoolMeta | undefined, lots: Lot[]
         onMove({ nftMint: lot.nftMint, signature: event.signature, blockTime: event.blockTime, slot: event.slot, txIndex: event.txIndex, cost: taken.cost });
       }
     }
-    if (left > 0n) add(pool ? usdcMicro(pool, mint, left, event.sqrtPriceX64) : null);
+    if (left > 0n) add(pool ? usdcMicro(pool, mint, left, event.sqrtPriceX64, solPrice) : null);
   }
   return total;
 }
@@ -377,10 +418,10 @@ function releaseCost(state: Working, removed: bigint) {
   return take;
 }
 
-function splitCost(pool: PoolMeta, event: ParsedEvent, released: bigint | null) {
+function splitCost(pool: PoolMeta, event: ParsedEvent, released: bigint | null, solPrice: bigint | null) {
   if (released == null || !pool.mint0 || !pool.mint1) return { cost0: null, cost1: null };
-  const v0 = usdcMicro(pool, pool.mint0, event.amount0, event.sqrtPriceX64);
-  const v1 = usdcMicro(pool, pool.mint1, event.amount1, event.sqrtPriceX64);
+  const v0 = usdcMicro(pool, pool.mint0, event.amount0, event.sqrtPriceX64, solPrice);
+  const v1 = usdcMicro(pool, pool.mint1, event.amount1, event.sqrtPriceX64, solPrice);
   if (v0 == null || v1 == null) return { cost0: null, cost1: null };
   const sum = v0 + v1;
   if (sum === 0n) return { cost0: 0n, cost1: 0n };
@@ -388,18 +429,24 @@ function splitCost(pool: PoolMeta, event: ParsedEvent, released: bigint | null) 
   return { cost0, cost1: released - cost0 };
 }
 
+/**
+ * USDC, and SOL at its price in that minute, count as money received. Stock becomes a lot until it is
+ * sold, and so does SOL whose price is missing, which keeps the position's profit unknown.
+ */
 function recordSide(
   event: ParsedEvent,
   mint: string,
   principal: bigint,
   fee: bigint,
   principalCost: bigint | null,
+  cashValue: (mint: string, raw: bigint) => bigint | null,
   lots: Lot[],
   cashFlows: CashFlow[],
   nextId: () => number,
 ) {
   if (fee > 0n) {
-    if (mint === USDC_MINT) {
+    const cash = cashValue(mint, fee);
+    if (cash != null) {
       cashFlows.push({
         nftMint: event.nftMint,
         signature: event.signature,
@@ -407,7 +454,7 @@ function recordSide(
         slot: event.slot,
         txIndex: event.txIndex,
         kind: "usdc_fee",
-        amount: fee,
+        amount: cash,
         cost: 0n,
       });
     } else {
@@ -415,7 +462,8 @@ function recordSide(
     }
   }
   if (principal > 0n) {
-    if (mint === USDC_MINT) {
+    const cash = cashValue(mint, principal);
+    if (cash != null) {
       cashFlows.push({
         nftMint: event.nftMint,
         signature: event.signature,
@@ -423,7 +471,7 @@ function recordSide(
         slot: event.slot,
         txIndex: event.txIndex,
         kind: "usdc_principal",
-        amount: principal,
+        amount: cash,
         cost: principalCost,
       });
     } else {

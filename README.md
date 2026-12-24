@@ -26,6 +26,8 @@ Stock that moves from one position to another keeps its original cost. To set a 
 
 The month page compares the ledger with the wallet after each sync that finds new transactions and lists any difference. Stock you still own somewhere else, for example as collateral, can be noted there so it stops being listed.
 
+In pools against SOL, and when stock is sold for SOL, the SOL counts in dollars at its price in that minute. The price comes from Coinbase's public market data, is saved once, and the request holds only a time. Position pages also show what the same SOL is worth now, which never changes the profit. If a price is missing, the profit stays unknown until a later sync finds it.
+
 Months, years and times follow Lima, Peru.
 
 The bot reads positions, costs and unsold stock with its key. Amounts are strings in each token's smallest unit, and `null` means unknown:

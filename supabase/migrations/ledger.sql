@@ -164,6 +164,15 @@ create table if not exists held_elsewhere (
   place text not null
 );
 
+-- SOL prices in micro USD, by the minute they were traded in (Unix seconds). Asked for once and kept.
+create table if not exists sol_prices (
+  minute bigint primary key,
+  price text not null check (price ~ '^[0-9]+$')
+);
+
+-- Lamports received, for sales paid in SOL. The usdc column holds their value in that minute.
+alter table sales add column if not exists sol text;
+
 revoke all on table settings from anon, authenticated;
 revoke all on table sync_years from anon, authenticated;
 revoke all on table transactions from anon, authenticated;
@@ -178,6 +187,7 @@ revoke all on table position_costs from anon, authenticated;
 revoke all on table cost_overrides from anon, authenticated;
 revoke all on table ledger_checks from anon, authenticated;
 revoke all on table held_elsewhere from anon, authenticated;
+revoke all on table sol_prices from anon, authenticated;
 
 revoke all on sequence events_id_seq from anon, authenticated;
 revoke all on sequence sale_matches_id_seq from anon, authenticated;
@@ -198,7 +208,9 @@ alter table position_costs enable row level security;
 alter table cost_overrides enable row level security;
 alter table ledger_checks enable row level security;
 alter table held_elsewhere enable row level security;
+alter table sol_prices enable row level security;
 
+-- Stock paired with SOL is worth its price in SOL times sol_price, in micro USD.
 create or replace function ledger_usdc_micro(
   mint text,
   raw text,
@@ -206,7 +218,8 @@ create or replace function ledger_usdc_micro(
   mint1 text,
   decimals0 integer,
   decimals1 integer,
-  sqrt_price text
+  sqrt_price text,
+  sol_price numeric
 ) returns numeric
 language sql
 stable
@@ -215,10 +228,11 @@ select case
   when raw is null or btrim(raw) !~ '^-?[0-9]+$' then null
   when btrim(raw)::numeric = 0 then 0
   when mint = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' then round(btrim(raw)::numeric)
+  when mint = 'So11111111111111111111111111111111111111112' and mint0 is distinct from 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' and mint1 is distinct from 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' then round(btrim(raw)::numeric * sol_price / 1000000000)
   when sqrt_price is null or btrim(sqrt_price) !~ '^[0-9]+$' then null
   when mint0 is null or mint1 is null or decimals0 is null or decimals1 is null then null
   when mint is distinct from mint0 and mint is distinct from mint1 then null
-  when mint0 <> 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' and mint1 <> 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' then null
+  when mint0 not in ('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'So11111111111111111111111111111111111111112') and mint1 not in ('EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'So11111111111111111111111111111111111111112') then null
   when power(btrim(sqrt_price)::numeric / power(2::numeric, 64), 2) * power(10::numeric, decimals0 - decimals1) <= 0 then null
   when mint = mint0 and mint1 = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' then round(
     (btrim(raw)::numeric / power(10::numeric, decimals0))
@@ -231,13 +245,32 @@ select case
     * 1000000
     / (power(btrim(sqrt_price)::numeric / power(2::numeric, 64), 2) * power(10::numeric, decimals0 - decimals1))
   )
+  when mint = mint0 and mint1 = 'So11111111111111111111111111111111111111112' then round(
+    (btrim(raw)::numeric / power(10::numeric, decimals0))
+    * power(btrim(sqrt_price)::numeric / power(2::numeric, 64), 2)
+    * power(10::numeric, decimals0 - decimals1)
+    * sol_price
+  )
+  when mint = mint1 and mint0 = 'So11111111111111111111111111111111111111112' then round(
+    (btrim(raw)::numeric / power(10::numeric, decimals1))
+    * sol_price
+    / (power(btrim(sqrt_price)::numeric / power(2::numeric, 64), 2) * power(10::numeric, decimals0 - decimals1))
+  )
   else null
 end
 $$;
 
 create or replace view wallet_position_pnl
 with (security_invoker = true) as
-with nfts as (
+with sol_now as (
+  -- Null when the newest saved price is over a day old, so an old one never passes for today's.
+  select (
+    select price::numeric from sol_prices
+    where minute > extract(epoch from now()) - 86400
+    order by minute desc limit 1
+  ) as price
+),
+nfts as (
   select nft_mint from positions
   union
   select nft_mint from events
@@ -293,30 +326,34 @@ joined as (
 ),
 legs as (
   select j.nft_mint, 'current0'::text as bucket,
-    ledger_usdc_micro(j.mint0, j.amount0, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64) as micro
-  from joined j
+    ledger_usdc_micro(j.mint0, j.amount0, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64, s.price) as micro
+  from joined j cross join sol_now s
   where j.status = 'open'
   union all
   select j.nft_mint, 'current1',
-    ledger_usdc_micro(j.mint1, j.amount1, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64)
-  from joined j
+    ledger_usdc_micro(j.mint1, j.amount1, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64, s.price)
+  from joined j cross join sol_now s
   where j.status = 'open'
   union all
   select j.nft_mint, 'fee_owed0',
-    ledger_usdc_micro(j.mint0, j.fee_owed0, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64)
-  from joined j
+    ledger_usdc_micro(j.mint0, j.fee_owed0, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64, s.price)
+  from joined j cross join sol_now s
   where j.pool_row is not null
   union all
   select j.nft_mint, 'fee_owed1',
-    ledger_usdc_micro(j.mint1, j.fee_owed1, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64)
-  from joined j
+    ledger_usdc_micro(j.mint1, j.fee_owed1, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64, s.price)
+  from joined j cross join sol_now s
   where j.pool_row is not null
   union all
   select l.nft_mint,
     case when l.kind = 'fee' then 'fee_lot' else 'principal_lot' end,
-    ledger_usdc_micro(l.mint, l.remaining, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64)
+    -- SOL is only kept as a lot when its price that minute is missing. Today's would be a guess.
+    case when l.mint = 'So11111111111111111111111111111111111111112' then null
+      else ledger_usdc_micro(l.mint, l.remaining, j.mint0, j.mint1, j.decimals0, j.decimals1, j.sqrt_price_x64, s.price)
+    end
   from lots l
   join joined j on j.nft_mint = l.nft_mint
+  cross join sol_now s
   where l.kind in ('fee', 'principal')
 )
 select
@@ -356,6 +393,9 @@ select
   count(*)::integer as positions
 from wallet_position_pnl;
 
-revoke all on function ledger_usdc_micro(text, text, text, text, integer, integer, text) from public, anon, authenticated;
+-- The version without a SOL price, from before the views above used the new one.
+drop function if exists ledger_usdc_micro(text, text, text, text, integer, integer, text);
+
+revoke all on function ledger_usdc_micro(text, text, text, text, integer, integer, text, numeric) from public, anon, authenticated;
 revoke all on table wallet_position_pnl from public, anon, authenticated;
 revoke all on table wallet_global_pnl from public, anon, authenticated;
