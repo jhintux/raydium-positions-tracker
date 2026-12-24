@@ -1,7 +1,7 @@
 import type { PositionRecord } from "./db";
 import type { Lot } from "./ledger";
 import type { PoolMeta } from "./price";
-import type { LedgerCheck } from "./reconcile";
+import { unexplainedChecks, type HeldElsewhere, type LedgerCheck } from "./reconcile";
 
 type Profit = { nftMint: string; profitMicro: bigint | null };
 
@@ -15,6 +15,7 @@ export function exportLedger(input: {
   lots: Lot[];
   pools: Map<string, PoolMeta>;
   checks: LedgerCheck[] | null;
+  elsewhere: HeldElsewhere[];
 }) {
   const profits = new Map(input.profits.map((row) => [row.nftMint, row.profitMicro]));
   return {
@@ -47,7 +48,11 @@ export function exportLedger(input: {
         costRemainingMicro: text(lot.costRemaining),
         receivedAt: lot.blockTime,
       })),
-    differences: input.checks?.map((check) => ({ ...check, expected: check.expected.toString(), actual: check.actual.toString() })) ?? null,
+    /** Part of the unsold lots, but not in the wallet, so it cannot be sold from there. */
+    heldElsewhere: input.elsewhere.map((note) => ({ mint: note.mint, amount: note.amount.toString(), place: note.place })),
+    differences: input.checks
+      ? unexplainedChecks(input.checks, input.elsewhere).map((check) => ({ ...check, expected: check.expected.toString(), actual: check.actual.toString() }))
+      : null,
   };
 }
 

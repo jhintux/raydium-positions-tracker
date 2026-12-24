@@ -4,7 +4,7 @@ import { USDC_MINT, WSOL_MINT } from "../lib/constants";
 import type { Lot } from "../lib/ledger";
 import type { ParsedEvent } from "../lib/parse";
 import type { PoolMeta } from "../lib/price";
-import { missingHoldings, unexplainedTransactions } from "../lib/reconcile";
+import { missingHoldings, unexplainedChecks, unexplainedTransactions } from "../lib/reconcile";
 
 const STOCK = "FjuBy7jjf9DXj9d3R7cHpvcnoFW2iQxf7F7P3vqx4Jza";
 const pool: PoolMeta = {
@@ -59,5 +59,22 @@ describe("ledger holdings against the wallet", () => {
     assert.deepEqual(missingHoldings([lot(STOCK, 1n)], new Map([[STOCK, 9n]]), pools), []);
     assert.deepEqual(missingHoldings([lot(STOCK, 999_999n)], new Map(), pools), []);
     assert.deepEqual(missingHoldings([lot(WSOL_MINT, 5_000_000n)], new Map(), pools), []);
+  });
+});
+
+describe("stock held elsewhere", () => {
+  const checks = missingHoldings([lot(STOCK, 5_000_000n)], new Map([[STOCK, 1_000_000n]]), pools);
+  const note = (amount: bigint, mint = STOCK) => [{ mint, symbol: "STOCK", decimals: 6, amount, place: "Nest" }];
+
+  it("stops listing what a note covers, and lists it again if more goes missing", () => {
+    assert.equal(unexplainedChecks(checks, []).length, 1);
+    assert.equal(unexplainedChecks(checks, note(4_000_000n)).length, 0);
+    assert.equal(unexplainedChecks(checks, note(3_999_999n)).length, 1);
+    assert.equal(unexplainedChecks(checks, note(4_000_000n, "other")).length, 1);
+  });
+
+  it("never hides a transaction the ledger cannot explain", () => {
+    const odd = unexplainedTransactions([group({ amount0: 5n, amount1: 7n }, [])], pools);
+    assert.equal(unexplainedChecks(odd, note(100n)).length, odd.length);
   });
 });

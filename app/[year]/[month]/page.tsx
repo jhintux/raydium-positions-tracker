@@ -9,7 +9,7 @@ import { MonthNav } from "@/components/month-nav";
 import { SyncButton } from "@/components/sync-button";
 import { WalletCheck } from "@/components/wallet-check";
 import type { PositionView } from "@/lib/present";
-import { getSettings, getSyncYear, loadChecks, loadCosts, loadFacts, loadWalletPnl } from "@/lib/db";
+import { getSettings, getSyncYear, loadChecks, loadCosts, loadElsewhere, loadFacts, loadWalletPnl } from "@/lib/db";
 import { openedLabel, presentMonth } from "@/lib/present";
 import { requireSession } from "@/lib/session";
 import { refreshInBackground } from "@/lib/sync";
@@ -81,6 +81,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
   const facts = await loadFacts();
   const costs = await loadCosts();
   const checks = await loadChecks();
+  const elsewhere = await loadElsewhere();
   after(refreshInBackground);
   for (const [nft, cost] of costs) {
     const position = facts.positions.get(nft);
@@ -112,7 +113,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
           principalMicro: wireMicro(view.principalMicro),
         }}
       />
-      <WalletCheck checks={checks} />
+      <WalletCheck checks={checks} elsewhere={elsewhere} />
     </>
   );
 }

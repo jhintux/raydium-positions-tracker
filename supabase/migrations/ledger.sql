@@ -155,6 +155,15 @@ create table if not exists ledger_checks (
   actual text not null
 );
 
+-- Stock that left the wallet but is still owned, noted by hand so the wallet check stops listing it.
+create table if not exists held_elsewhere (
+  mint text primary key,
+  symbol text,
+  decimals integer not null,
+  amount text not null check (amount ~ '^[0-9]+$'),
+  place text not null
+);
+
 revoke all on table settings from anon, authenticated;
 revoke all on table sync_years from anon, authenticated;
 revoke all on table transactions from anon, authenticated;
@@ -168,6 +177,7 @@ revoke all on table cash_flows from anon, authenticated;
 revoke all on table position_costs from anon, authenticated;
 revoke all on table cost_overrides from anon, authenticated;
 revoke all on table ledger_checks from anon, authenticated;
+revoke all on table held_elsewhere from anon, authenticated;
 
 revoke all on sequence events_id_seq from anon, authenticated;
 revoke all on sequence sale_matches_id_seq from anon, authenticated;
@@ -187,6 +197,7 @@ alter table cash_flows enable row level security;
 alter table position_costs enable row level security;
 alter table cost_overrides enable row level security;
 alter table ledger_checks enable row level security;
+alter table held_elsewhere enable row level security;
 
 create or replace function ledger_usdc_micro(
   mint text,

@@ -2,10 +2,11 @@ import { connection } from "next/server";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
+import { CostForm } from "@/components/cost-form";
 import { Money } from "@/components/money";
 import { statusLabel } from "@/lib/closing";
-import { loadCosts, loadFacts } from "@/lib/db";
-import { formatUsdc } from "@/lib/format";
+import { loadCostOverride, loadCosts, loadFacts } from "@/lib/db";
+import { formatRaw, formatUsdc } from "@/lib/format";
 import { openedLabel, presentPosition } from "@/lib/present";
 import { requireSession } from "@/lib/session";
 
@@ -27,6 +28,7 @@ async function PositionBody({ params }: { params: Promise<{ nft: string }> }) {
   const known = facts.positions.has(nft) || facts.events.some((event) => event.nftMint === nft);
   if (!known) notFound();
   const costs = await loadCosts();
+  const manual = await loadCostOverride(nft);
   const position = presentPosition({ ...facts, costs }, nft, new Date());
   return (
     <article>
@@ -55,7 +57,7 @@ async function PositionBody({ params }: { params: Promise<{ nft: string }> }) {
         ) : null}
       </div>
       <dl className="mt-6 grid gap-4 sm:grid-cols-3">
-        <Stat label="Deposited" value={position.deposited} note={position.costMicro == null ? "USDC cost unknown" : `Cost ${formatUsdc(position.costMicro)}`} />
+        <Stat label="Deposited" value={position.deposited} note={position.costMicro == null ? "USDC cost unknown" : `Cost ${formatUsdc(position.costMicro)}${manual ? ", set by hand" : ""}`} />
         <Stat label={position.status === "open" ? "Current" : "Withdrawn"} value={position.status === "open" ? (position.current ?? "—") : (position.withdrawn ?? "—")} note={position.status === "open" && position.currentValueMicro != null ? formatUsdc(position.currentValueMicro) : statusLabel(position.status)} />
         <Stat label="Fees collected" value={position.feesCollected} note={`Unsold ${position.feesUnsold}. Sold ${position.feesSold}${position.feeSaleMicro > 0n ? ` for ${formatUsdc(position.feeSaleMicro)}` : ""}`} />
       </dl>
@@ -77,6 +79,11 @@ async function PositionBody({ params }: { params: Promise<{ nft: string }> }) {
           ))}
         </ol>
       )}
+      <h2 className="mt-8 text-lg">{manual ? "Cost set by hand" : "Set the cost by hand"}</h2>
+      <p className="mt-1 max-w-xl text-sm text-muted">
+        Use this when the calculated cost is unknown or wrong. Enter everything you put into this position. Stock that later moves from it to another position takes its share of this cost along.
+      </p>
+      <CostForm nftMint={nft} cost={manual ? formatRaw(manual.cost, 6) : null} note={manual?.note ?? ""} />
     </article>
   );
 }

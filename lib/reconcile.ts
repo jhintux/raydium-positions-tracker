@@ -15,6 +15,15 @@ export type LedgerCheck = {
   actual: bigint;
 };
 
+/** Stock that left the wallet but is still owned, for example as collateral. Noted by hand. */
+export type HeldElsewhere = { mint: string; symbol: string | null; decimals: number; amount: bigint; place: string };
+
+/** Drops missing holdings a note covers. If more goes missing than was noted, the check comes back. */
+export function unexplainedChecks(checks: LedgerCheck[], elsewhere: HeldElsewhere[]) {
+  const noted = new Map(elsewhere.map((row) => [row.mint, row.amount]));
+  return checks.filter((check) => check.kind !== "holding" || check.expected - check.actual > (noted.get(check.mint) ?? 0n));
+}
+
 type Group = {
   signature: string;
   blockTime: number;

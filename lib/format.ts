@@ -8,6 +8,13 @@ export function formatUsdc(micro: bigint | null, signed = false) {
   return `${sign}$${whole.toLocaleString("en-US")}.${frac}`;
 }
 
+/** Reads a typed dollar amount exactly, in micro USDC. Null when it is not one. */
+export function parseUsdc(typed: string) {
+  const match = /^\$?(\d{1,12}|\d{1,3}(?:,\d{3}){1,3})(?:\.(\d{1,6}))?$/.exec(typed.trim());
+  if (!match) return null;
+  return BigInt(match[1].replaceAll(",", "")) * 1_000_000n + BigInt((match[2] ?? "").padEnd(6, "0"));
+}
+
 export function formatRaw(raw: bigint, decimals: number) {
   const negative = raw < 0n;
   const abs = negative ? -raw : raw;

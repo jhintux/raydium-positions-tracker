@@ -4,7 +4,7 @@ import type { CashFlow, Lot, Match, Sale } from "./ledger";
 import type { BuiltPosition } from "./ledger";
 import type { ParsedEvent } from "./parse";
 import type { PoolMeta } from "./price";
-import type { LedgerCheck } from "./reconcile";
+import type { HeldElsewhere, LedgerCheck } from "./reconcile";
 
 type Sql = postgres.Sql;
 type Tx = postgres.TransactionSql;
@@ -218,8 +218,11 @@ async function clearHistoryTables(tx: Tx) {
   await tx`delete from sync_years`;
   await tx`delete from position_costs`;
   // cost_overrides stay: they are typed by hand and keyed by position, so another wallet never reads them.
-  const [checks] = await tx<Row[]>`select to_regclass('ledger_checks') is not null as present`;
-  if (checks?.present) await tx`delete from ledger_checks`;
+  const [added] = await tx<Row[]>`
+    select to_regclass('ledger_checks') is not null as checks, to_regclass('held_elsewhere') is not null as elsewhere
+  `;
+  if (added?.checks) await tx`delete from ledger_checks`;
+  if (added?.elsewhere) await tx`delete from held_elsewhere`;
 }
 
 export async function clearHistory() {
@@ -646,6 +649,60 @@ export async function loadCostOverrides() {
   const rows = await ifTableExists("cost_overrides", async () => await getSql()<Row[]>`select nft_mint, cost from cost_overrides`);
   for (const row of rows ?? []) costs.set(String(row.nft_mint), requiredBig(row.cost, `cost_overrides ${String(row.nft_mint)}.cost`, row));
   return costs;
+}
+
+const runLedgerSql = "The database is missing a table. Run supabase/migrations/ledger.sql, then try again.";
+
+/** For writes typed by hand, which must not be dropped quietly when the table is missing. */
+async function requireTable(table: string, run: () => Promise<unknown>) {
+  if ((await ifTableExists(table, async () => ((await run()), true))) == null) throw new Error(runLedgerSql);
+}
+
+export async function loadCostOverride(nftMint: string) {
+  const rows = await ifTableExists("cost_overrides", async () => await getSql()<Row[]>`select cost, note from cost_overrides where nft_mint = ${nftMint}`);
+  const row = rows?.[0];
+  return row ? { cost: requiredBig(row.cost, `cost_overrides ${nftMint}.cost`, row), note: String(row.note ?? "") } : null;
+}
+
+export async function saveCostOverride(nftMint: string, cost: bigint, note: string) {
+  await requireTable("cost_overrides", async () => await getSql()`
+    insert into cost_overrides (nft_mint, cost, note) values (${nftMint}, ${cost.toString()}, ${note})
+    on conflict (nft_mint) do update set cost = excluded.cost, note = excluded.note
+  `);
+}
+
+export async function deleteCostOverride(nftMint: string) {
+  await requireTable("cost_overrides", async () => await getSql()`delete from cost_overrides where nft_mint = ${nftMint}`);
+}
+
+export async function positionExists(nftMint: string) {
+  const [row] = await getSql()<Row[]>`
+    select exists (select 1 from positions where nft_mint = ${nftMint}) or exists (select 1 from events where nft_mint = ${nftMint}) as found
+  `;
+  return row?.found === true;
+}
+
+export async function loadElsewhere(): Promise<HeldElsewhere[]> {
+  const rows = await ifTableExists("held_elsewhere", async () => await getSql()<Row[]>`select * from held_elsewhere order by place, symbol`);
+  return (rows ?? []).map((row) => ({
+    mint: String(row.mint),
+    symbol: row.symbol == null ? null : String(row.symbol),
+    decimals: requiredInteger(row.decimals),
+    amount: requiredBig(row.amount, "held_elsewhere.amount", row),
+    place: String(row.place),
+  }));
+}
+
+export async function saveElsewhere(row: HeldElsewhere) {
+  await requireTable("held_elsewhere", async () => await getSql()`
+    insert into held_elsewhere (mint, symbol, decimals, amount, place)
+    values (${row.mint}, ${row.symbol}, ${row.decimals}, ${row.amount.toString()}, ${row.place})
+    on conflict (mint) do update set symbol = excluded.symbol, decimals = excluded.decimals, amount = excluded.amount, place = excluded.place
+  `);
+}
+
+export async function deleteElsewhere(mint: string) {
+  await requireTable("held_elsewhere", async () => await getSql()`delete from held_elsewhere where mint = ${mint}`);
 }
 
 export async function saveChecks(checks: LedgerCheck[]) {
