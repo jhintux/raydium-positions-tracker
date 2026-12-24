@@ -1,5 +1,5 @@
 import { depositPaid, netOfTransferFee, type BalanceDelta } from "./amounts";
-import { CLMM_PROGRAM_ID, ROUTERS, USDC_MINT, WSOL_MINT } from "./constants";
+import { CLMM_PROGRAM_ID, PLACES, ROUTERS, USDC_MINT, WSOL_MINT } from "./constants";
 import {
   accountKeysOf,
   clmmInstructionsOf,
@@ -39,6 +39,10 @@ export type ParsedTransaction = {
   /** Lamports the wallet gained or lost, wrapped or not, before the network fee. */
   sol: bigint;
   router: string | null;
+  /** The lending program the transaction used, if any. */
+  place: string | null;
+  /** Token changes of every other owner in the transaction. */
+  others: { owner: string; mint: string; delta: bigint }[];
 };
 
 type RawTx = {
@@ -263,6 +267,8 @@ export function parseTransaction(raw: unknown, wallet: string): ParsedTransactio
     deltas,
     sol: solDelta(tx, wallet, deltas),
     router: routerOf(tx),
+    place: labelOf(tx, PLACES),
+    others: otherDeltas(tx, wallet),
   };
 }
 
@@ -315,9 +321,27 @@ function programsOf(tx: RawTx) {
   return keys;
 }
 
-function routerOf(tx: RawTx) {
+const routerOf = (tx: RawTx) => labelOf(tx, ROUTERS);
+
+function labelOf(tx: RawTx, known: { id: string; label: string }[]) {
   const programs = programsOf(tx);
-  return ROUTERS.find((router) => programs.has(router.id))?.label ?? null;
+  return known.find((row) => programs.has(row.id))?.label ?? null;
+}
+
+function otherDeltas(tx: RawTx, wallet: string) {
+  const totals = new Map<string, { owner: string; mint: string; delta: bigint }>();
+  const apply = (rows: TokenBalance[] | undefined, sign: bigint) => {
+    for (const row of rows ?? []) {
+      if (!row.owner || row.owner === wallet) continue;
+      const key = `${row.owner} ${row.mint}`;
+      const current = totals.get(key) ?? { owner: row.owner, mint: row.mint, delta: 0n };
+      current.delta += sign * BigInt(row.uiTokenAmount?.amount ?? "0");
+      totals.set(key, current);
+    }
+  };
+  apply(tx.meta?.preTokenBalances, -1n);
+  apply(tx.meta?.postTokenBalances, 1n);
+  return [...totals.values()].filter((row) => row.delta !== 0n);
 }
 
 export function clmmNetByMint(events: ParsedEvent[], mint0: string | null, mint1: string | null) {

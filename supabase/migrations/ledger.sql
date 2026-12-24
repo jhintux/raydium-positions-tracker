@@ -173,6 +173,37 @@ create table if not exists sol_prices (
 -- Lamports received, for sales paid in SOL. The usdc column holds their value in that minute.
 alter table sales add column if not exists sol text;
 
+-- Names given by hand to addresses that stock was sent to or came from. They survive a rebuild.
+create table if not exists place_names (
+  address text primary key,
+  name text not null
+);
+
+-- Stock outside the positions, rebuilt on each sync. An empty place is stock bought and still in the wallet.
+create table if not exists stock_places (
+  mint text not null,
+  place text not null,
+  symbol text,
+  decimals integer not null,
+  amount text not null,
+  costed_amount text not null,
+  cost text not null,
+  primary key (mint, place)
+);
+
+-- Plain transfers of stock and the address on the other side, rebuilt on each sync.
+create table if not exists stock_moves (
+  signature text not null,
+  mint text not null,
+  block_time bigint not null,
+  symbol text,
+  decimals integer not null,
+  direction text not null check (direction in ('out', 'in')),
+  amount text not null,
+  address text not null,
+  primary key (signature, mint)
+);
+
 revoke all on table settings from anon, authenticated;
 revoke all on table sync_years from anon, authenticated;
 revoke all on table transactions from anon, authenticated;
@@ -188,6 +219,9 @@ revoke all on table cost_overrides from anon, authenticated;
 revoke all on table ledger_checks from anon, authenticated;
 revoke all on table held_elsewhere from anon, authenticated;
 revoke all on table sol_prices from anon, authenticated;
+revoke all on table place_names from anon, authenticated;
+revoke all on table stock_places from anon, authenticated;
+revoke all on table stock_moves from anon, authenticated;
 
 revoke all on sequence events_id_seq from anon, authenticated;
 revoke all on sequence sale_matches_id_seq from anon, authenticated;
@@ -209,6 +243,9 @@ alter table cost_overrides enable row level security;
 alter table ledger_checks enable row level security;
 alter table held_elsewhere enable row level security;
 alter table sol_prices enable row level security;
+alter table place_names enable row level security;
+alter table stock_places enable row level security;
+alter table stock_moves enable row level security;
 
 -- Stock paired with SOL is worth its price in SOL times sol_price, in micro USD.
 create or replace function ledger_usdc_micro(

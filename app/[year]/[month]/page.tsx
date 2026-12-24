@@ -6,10 +6,12 @@ import { GlobalPnl } from "@/components/global-pnl";
 import { LoadYear } from "@/components/load-year";
 import { MonthBoard, type PositionWire } from "@/components/month-board";
 import { MonthNav } from "@/components/month-nav";
+import { StockPlaces } from "@/components/stock-places";
 import { SyncButton } from "@/components/sync-button";
 import { WalletCheck } from "@/components/wallet-check";
 import type { PositionView } from "@/lib/present";
-import { getSettings, getSyncYear, loadChecks, loadCosts, loadElsewhere, loadFacts, loadWalletPnl } from "@/lib/db";
+import { getSettings, getSyncYear, loadChecks, loadCosts, loadElsewhere, loadFacts, loadPlaceNames, loadStockMoves, loadStockPlaces, loadWalletPnl } from "@/lib/db";
+import { notesInUse } from "@/lib/places";
 import { openedLabel, presentMonth } from "@/lib/present";
 import { requireSession } from "@/lib/session";
 import { refreshInBackground, refreshSolPrice } from "@/lib/sync";
@@ -82,7 +84,10 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
   const facts = await loadFacts();
   const costs = await loadCosts();
   const checks = await loadChecks();
-  const elsewhere = await loadElsewhere();
+  const elsewhere = notesInUse(await loadElsewhere(), checks);
+  const places = await loadStockPlaces();
+  const moves = await loadStockMoves();
+  const placeNames = await loadPlaceNames();
   after(refreshInBackground);
   for (const [nft, cost] of costs) {
     const position = facts.positions.get(nft);
@@ -115,6 +120,7 @@ async function MonthBody({ params }: { params: Promise<{ year: string; month: st
         }}
       />
       <WalletCheck checks={checks} elsewhere={elsewhere} />
+      <StockPlaces places={places} moves={moves} names={placeNames} />
     </>
   );
 }

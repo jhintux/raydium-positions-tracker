@@ -3,6 +3,7 @@ import { readStatus, settleMissing, type CloseEvidence, type PositionStatus, typ
 import type { CashFlow, Lot, Match, Sale } from "./ledger";
 import type { BuiltPosition } from "./ledger";
 import type { ParsedEvent } from "./parse";
+import type { StockMove, StockPlace } from "./places";
 import type { PoolMeta } from "./price";
 import type { HeldElsewhere, LedgerCheck } from "./reconcile";
 import type { SolPrices } from "./sol";
@@ -218,12 +219,17 @@ async function clearHistoryTables(tx: Tx) {
   await tx`delete from transactions`;
   await tx`delete from sync_years`;
   await tx`delete from position_costs`;
-  // cost_overrides stay: they are typed by hand and keyed by position, so another wallet never reads them.
+  // cost_overrides and place_names stay: they are typed by hand and keyed by position or address.
   const [added] = await tx<Row[]>`
-    select to_regclass('ledger_checks') is not null as checks, to_regclass('held_elsewhere') is not null as elsewhere
+    select to_regclass('ledger_checks') is not null as checks, to_regclass('held_elsewhere') is not null as elsewhere,
+      to_regclass('stock_places') is not null and to_regclass('stock_moves') is not null as places
   `;
   if (added?.checks) await tx`delete from ledger_checks`;
   if (added?.elsewhere) await tx`delete from held_elsewhere`;
+  if (added?.places) {
+    await tx`delete from stock_places`;
+    await tx`delete from stock_moves`;
+  }
 }
 
 export async function clearHistory() {
@@ -727,6 +733,75 @@ export async function saveElsewhere(row: HeldElsewhere) {
 
 export async function deleteElsewhere(mint: string) {
   await requireTable("held_elsewhere", async () => await getSql()`delete from held_elsewhere where mint = ${mint}`);
+}
+
+/** Names given to addresses that stock was sent to or came from. */
+export async function loadPlaceNames() {
+  const rows = await ifTableExists("place_names", async () => await getSql()<Row[]>`select address, name from place_names order by name`);
+  return new Map((rows ?? []).map((row) => [String(row.address), String(row.name)]));
+}
+
+export async function savePlaceName(address: string, name: string) {
+  await requireTable("place_names", async () => await getSql()`
+    insert into place_names (address, name) values (${address}, ${name})
+    on conflict (address) do update set name = excluded.name
+  `);
+}
+
+export async function deletePlaceName(address: string) {
+  await requireTable("place_names", async () => await getSql()`delete from place_names where address = ${address}`);
+}
+
+export async function saveStockPlaces(places: StockPlace[], moves: StockMove[]) {
+  await ifTableExists("stock_places", async () => {
+    await getSql().begin(async (tx) => {
+      await lockRebuild(tx);
+      await tx`delete from stock_places`;
+      await tx`delete from stock_moves`;
+      const placeRows = places.map((row) => ({
+        mint: row.mint, symbol: row.symbol, decimals: row.decimals, place: row.place ?? "",
+        amount: row.amount.toString(), costed_amount: row.costedAmount.toString(), cost: row.cost.toString(),
+      }));
+      await insertChunks(placeRows, Object.keys(placeRows[0] ?? {}), async (slice) => {
+        await tx`insert into stock_places ${tx(slice, "mint", "symbol", "decimals", "place", "amount", "costed_amount", "cost")}`;
+      });
+      const moveRows = moves.map((row) => ({
+        signature: row.signature, block_time: row.blockTime, mint: row.mint, symbol: row.symbol, decimals: row.decimals,
+        direction: row.direction, amount: row.amount.toString(), address: row.address,
+      }));
+      await insertChunks(moveRows, Object.keys(moveRows[0] ?? {}), async (slice) => {
+        await tx`insert into stock_moves ${tx(slice, "signature", "block_time", "mint", "symbol", "decimals", "direction", "amount", "address")}`;
+      });
+    });
+  });
+}
+
+/** Null when the table is missing, so the page can say nothing was saved. */
+export async function loadStockPlaces(): Promise<StockPlace[] | null> {
+  const rows = await ifTableExists("stock_places", async () => await getSql()<Row[]>`select * from stock_places order by place, symbol`);
+  return rows?.map((row) => ({
+    mint: String(row.mint),
+    symbol: row.symbol == null ? null : String(row.symbol),
+    decimals: requiredInteger(row.decimals),
+    place: row.place === "" ? null : String(row.place),
+    amount: requiredBig(row.amount, "stock_places.amount", row),
+    costedAmount: requiredBig(row.costed_amount, "stock_places.costed_amount", row),
+    cost: requiredBig(row.cost, "stock_places.cost", row),
+  })) ?? null;
+}
+
+export async function loadStockMoves(): Promise<StockMove[]> {
+  const rows = await ifTableExists("stock_moves", async () => await getSql()<Row[]>`select * from stock_moves order by block_time, mint`);
+  return (rows ?? []).map((row) => ({
+    signature: String(row.signature),
+    blockTime: requiredInteger(row.block_time),
+    mint: String(row.mint),
+    symbol: row.symbol == null ? null : String(row.symbol),
+    decimals: requiredInteger(row.decimals),
+    direction: row.direction === "out" ? "out" : "in",
+    amount: requiredBig(row.amount, "stock_moves.amount", row),
+    address: String(row.address),
+  }));
 }
 
 export async function saveChecks(checks: LedgerCheck[]) {
