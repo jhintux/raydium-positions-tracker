@@ -19,6 +19,12 @@ export function solanaRpcUrl() {
   return url;
 }
 
+/** Cloudflare blocks requests to the proxy that come without this key. */
+export function solanaRpcHeaders(): Record<string, string> {
+  const key = process.env.SOLANA_RPC_KEY?.trim();
+  return key ? { "x-rpc-key": key } : {};
+}
+
 export async function fetchYear(wallet: string, year: number, newestStored: number | null) {
   const now = new Date();
   const window = yearWindow(year, now);
@@ -59,7 +65,7 @@ export async function fetchYear(wallet: string, year: number, newestStored: numb
     };
     const response = await fetch(solanaRpcUrl(), {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...solanaRpcHeaders() },
       body: JSON.stringify(body),
     });
     if (response.status === 429 || response.status >= 500) {

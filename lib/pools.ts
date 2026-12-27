@@ -1,11 +1,11 @@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { PoolInfoLayout } from "@raydium-io/raydium-sdk-v2";
 import { RAYDIUM_API } from "./constants";
-import { solanaRpcUrl } from "./helius";
+import { solanaRpcHeaders, solanaRpcUrl } from "./helius";
 import type { PoolMeta } from "./price";
 
 export function rpcConnection() {
-  return new Connection(solanaRpcUrl(), "confirmed");
+  return new Connection(solanaRpcUrl(), { commitment: "confirmed", httpHeaders: solanaRpcHeaders() });
 }
 
 type ApiMint = { address?: string; symbol?: string; decimals?: number };
