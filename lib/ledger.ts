@@ -5,6 +5,8 @@ import { usdcMicro, type PoolMeta } from "./price";
 import { isSol, minuteOf, solPriceAt, solValue, type SolPrices } from "./sol";
 
 export type SaleInput = {
+  /** Which of your wallets it happened in. Absent for the main one, here and in lots, events and positions. */
+  wallet?: string;
   signature: string;
   slot: number;
   txIndex: number;
@@ -21,8 +23,11 @@ export type SaleInput = {
 /** Stock bought outside the positions, at what it cost. */
 export type BuyInput = Omit<SaleInput, "usdc" | "sol" | "router"> & { cost: bigint };
 
-/** Stock that left or reached the wallet without a trade. `place` is a known program's name, or the other address. */
-export type MoveInput = Omit<BuyInput, "cost"> & { direction: "out" | "in"; place: string; byAddress: boolean };
+/**
+ * Stock that left or reached a wallet without a trade. `place` is a known program's name, or the other address.
+ * `to` is set when that address is another wallet of yours, so the stock is not away.
+ */
+export type MoveInput = Omit<BuyInput, "cost"> & { direction: "out" | "in"; place: string; byAddress: boolean; to?: { wallet?: string } };
 
 export type Lot = {
   id: number;
@@ -39,6 +44,8 @@ export type Lot = {
   txIndex: number;
   eventIndex: number;
   signature: string;
+  /** The wallet that holds it now, or that it left from while it is at a place. */
+  wallet?: string;
   /** Where the stock is when it is not in the wallet. */
   place?: string;
 };
@@ -71,6 +78,7 @@ export type CashFlow = {
 };
 
 export type BuiltPosition = {
+  wallet?: string;
   nftMint: string;
   poolId: string | null;
   tickLower: number | null;
@@ -83,6 +91,7 @@ export type BuiltPosition = {
 };
 
 type Working = {
+  wallet?: string;
   liquidity: bigint;
   cost: bigint | null;
   depositedCost: bigint | null;
@@ -106,6 +115,7 @@ function before(a: readonly number[], b: readonly number[]) {
 }
 
 type SaleGroup = {
+  wallet?: string;
   events: ParsedEvent[];
   deltas: { mint: string; delta: bigint }[];
   sol: bigint;
@@ -139,7 +149,7 @@ export function salesForTransactions(
 ) {
   const sales: SaleInput[] = [];
   for (const { group, usdcSales, solSales } of inferredTrades(groups, pools, stockMints)) {
-    const base = { signature: group.signature, slot: group.slot, txIndex: group.txIndex, blockTime: group.blockTime, router: group.router };
+    const base = { signature: group.signature, slot: group.slot, txIndex: group.txIndex, blockTime: group.blockTime, router: group.router, wallet: group.wallet };
     for (const sale of usdcSales) sales.push({ ...sale, ...base });
     for (const sale of solSales) {
       const usdc = solValue(sale.sol, solPriceAt(solPrices, group.blockTime));
@@ -160,7 +170,7 @@ export function stockActivity(
   const buys: BuyInput[] = [];
   const moves: MoveInput[] = [];
   for (const { group, usdcSales, solSales, buys: bought, deltas } of inferredTrades(groups, pools, stockMints)) {
-    const base = { signature: group.signature, slot: group.slot, txIndex: group.txIndex, blockTime: group.blockTime };
+    const base = { signature: group.signature, slot: group.slot, txIndex: group.txIndex, blockTime: group.blockTime, wallet: group.wallet };
     for (const buy of bought) {
       const cost = "usdc" in buy ? buy.usdc : solValue(buy.sol, solPriceAt(solPrices, group.blockTime));
       if (cost != null) buys.push({ mint: buy.mint, amount: buy.amount, cost, ...base });
@@ -327,6 +337,7 @@ export function buildLedger(
     }
     const event = item.event;
     const state = ensure(event.nftMint);
+    state.wallet ??= event.wallet;
     const override = overrides.get(event.nftMint);
     if (event.poolId) state.poolId = event.poolId;
     if (event.tickLower != null) state.tickLower = event.tickLower;
@@ -387,6 +398,7 @@ export function buildLedger(
   }
 
   const positions: BuiltPosition[] = [...working.entries()].map(([nftMint, state]) => ({
+    wallet: state.wallet,
     nftMint,
     poolId: state.poolId,
     tickLower: state.tickLower,
@@ -426,7 +438,7 @@ function depositCost(event: ParsedEvent, pool: PoolMeta | undefined, lots: Lot[]
     if (!mint || amount === 0n) continue;
     let left = amount;
     if (mint !== USDC_MINT && !isSol(mint)) {
-      for (const lot of heldLots(lots, mint, ["principal", "bought", "fee"])) {
+      for (const lot of heldLots(lots, mint, ["principal", "bought", "fee"], event.wallet)) {
         if (left === 0n) break;
         const taken = takeFromLot(lot, left);
         left -= taken.amount;
@@ -439,25 +451,35 @@ function depositCost(event: ParsedEvent, pool: PoolMeta | undefined, lots: Lot[]
   return total;
 }
 
-function heldLots(lots: Lot[], mint: string, order: Lot["kind"][], place?: string) {
-  return order.flatMap((kind) => lots.filter((lot) => lot.kind === kind && lot.mint === mint && lot.remaining > 0n && lot.place === place));
+function heldLots(lots: Lot[], mint: string, order: Lot["kind"][], wallet: string | undefined, place?: string) {
+  return order.flatMap((kind) => lots.filter((lot) => lot.kind === kind && lot.mint === mint && lot.remaining > 0n && lot.wallet === wallet && lot.place === place));
 }
 
-/** Moves stock between the wallet and a place without touching its cost. More coming back than went in is not a lot. */
+/** Moves stock between wallets and places without touching its cost. More coming back than went in is not a lot. */
 function moveLots(move: MoveInput, lots: Lot[], nextId: () => number) {
-  const [from, to] = move.direction === "out" ? [undefined, move.place] : [move.place, undefined];
+  const order: Lot["kind"][] = ["principal", "bought", "fee"];
+  const from = move.direction === "out" ? undefined : move.place;
+  const to = move.to ? { wallet: move.to.wallet, place: undefined } : { wallet: move.wallet, place: move.direction === "out" ? move.place : undefined };
+  const sources = heldLots(lots, move.mint, order, move.wallet, from);
+  // An exchange can pay out to a different wallet than the one that sent the stock. A lending program does not.
+  if (move.direction === "in" && move.byAddress) {
+    for (const wallet of new Set(lots.map((lot) => lot.wallet))) {
+      if (wallet !== move.wallet) sources.push(...heldLots(lots, move.mint, order, wallet, from));
+    }
+  }
   let left = move.amount;
-  for (const lot of heldLots(lots, move.mint, ["principal", "bought", "fee"], from)) {
+  for (const lot of sources) {
     if (left === 0n) break;
     if (lot.remaining <= left) {
       left -= lot.remaining;
-      lot.place = to;
+      lot.wallet = to.wallet;
+      lot.place = to.place;
       continue;
     }
     const { amount, cost } = takeFromLot(lot, left);
     lot.amount -= amount;
     if (lot.cost != null && cost != null) lot.cost -= cost;
-    lots.push({ ...lot, id: nextId(), amount, remaining: amount, cost, costRemaining: cost, place: to });
+    lots.push({ ...lot, id: nextId(), amount, remaining: amount, cost, costRemaining: cost, ...to });
     left = 0n;
   }
 }
@@ -584,7 +606,7 @@ function recordSide(
   }
 }
 
-function makeLot(id: number, event: Pick<ParsedEvent, "nftMint" | "blockTime" | "slot" | "txIndex" | "eventIndex" | "signature">, mint: string, kind: Lot["kind"], amount: bigint, cost: bigint | null): Lot {
+function makeLot(id: number, event: Pick<ParsedEvent, "nftMint" | "blockTime" | "slot" | "txIndex" | "eventIndex" | "signature" | "wallet">, mint: string, kind: Lot["kind"], amount: bigint, cost: bigint | null): Lot {
   return {
     id,
     nftMint: event.nftMint,
@@ -599,13 +621,14 @@ function makeLot(id: number, event: Pick<ParsedEvent, "nftMint" | "blockTime" | 
     txIndex: event.txIndex,
     eventIndex: event.eventIndex,
     signature: event.signature,
+    wallet: event.wallet,
   };
 }
 
 function consumeSale(sale: Sale, lots: Lot[], matches: Match[]) {
   let amountLeft = sale.amount;
   let usdcLeft = sale.usdc;
-  for (const lot of heldLots(lots, sale.mint, ["fee", "principal", "bought"])) {
+  for (const lot of heldLots(lots, sale.mint, ["fee", "principal", "bought"], sale.wallet)) {
     if (amountLeft === 0n) break;
     const { amount: take, cost } = takeFromLot(lot, amountLeft);
     const usdc = take === amountLeft ? usdcLeft : (usdcLeft * take) / amountLeft;

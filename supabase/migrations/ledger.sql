@@ -204,6 +204,29 @@ create table if not exists stock_moves (
   primary key (signature, mint)
 );
 
+-- Your other wallets, followed next to the one in settings.
+create table if not exists wallets (
+  address text primary key,
+  name text not null
+);
+
+-- How far each of those wallets was read. sync_years does the same for the one in settings.
+create table if not exists wallet_years (
+  address text not null,
+  year integer not null,
+  newest_block_time bigint,
+  updated_at bigint not null,
+  primary key (address, year)
+);
+
+-- Which wallet a row belongs to. Empty for the one in settings.
+alter table positions add column if not exists wallet text;
+alter table lots add column if not exists wallet text;
+alter table ledger_checks add column if not exists wallet text;
+alter table stock_places add column if not exists wallet text not null default '';
+alter table stock_places drop constraint if exists stock_places_pkey;
+alter table stock_places add primary key (mint, place, wallet);
+
 revoke all on table settings from anon, authenticated;
 revoke all on table sync_years from anon, authenticated;
 revoke all on table transactions from anon, authenticated;
@@ -222,6 +245,8 @@ revoke all on table sol_prices from anon, authenticated;
 revoke all on table place_names from anon, authenticated;
 revoke all on table stock_places from anon, authenticated;
 revoke all on table stock_moves from anon, authenticated;
+revoke all on table wallets from anon, authenticated;
+revoke all on table wallet_years from anon, authenticated;
 
 revoke all on sequence events_id_seq from anon, authenticated;
 revoke all on sequence sale_matches_id_seq from anon, authenticated;
@@ -246,6 +271,8 @@ alter table sol_prices enable row level security;
 alter table place_names enable row level security;
 alter table stock_places enable row level security;
 alter table stock_moves enable row level security;
+alter table wallets enable row level security;
+alter table wallet_years enable row level security;
 
 -- Stock paired with SOL is worth its price in SOL times sol_price, in micro USD.
 create or replace function ledger_usdc_micro(

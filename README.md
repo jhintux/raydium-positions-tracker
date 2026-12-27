@@ -1,6 +1,6 @@
 # Raydium ledger
 
-Ledger for one wallet’s Raydium concentrated-liquidity positions. History is fetched through a Solana RPC proxy and stored in Supabase.
+Ledger for the Raydium concentrated-liquidity positions of one or more wallets. History is fetched through a Solana RPC proxy and stored in Supabase.
 
 ```bash
 npm install
@@ -9,6 +9,7 @@ npm install
 Copy `.env.example` to `.env.local` and set:
 
 - `SOLANA_RPC_URL` — server-only proxy URL. The Helius key stays on that worker.
+- `SOLANA_RPC_KEY` — sent to the proxy as the `x-rpc-key` header (`openssl rand -hex 32`). The worker does not check it: a Cloudflare security rule on the proxy's hostname must block requests without it, or anyone can use the proxy.
 - `DATABASE_URL` — Supabase transaction-pooler URI (port 6543).
 - `SITE_PASSWORD` — opens the site, at least 12 characters. Without it every page stays closed. Use a long generated one: wrong guesses are slowed, not counted. Changing it signs every browser out.
 - `BOT_API_KEY` — optional, at least 32 characters (`openssl rand -hex 32`). Opens `GET /api/ledger` and nothing else.
@@ -21,6 +22,8 @@ npm run dev
 ```
 
 Open the app, enter the wallet if it is not already saved, then open the current month. A later sync of the current year asks only for transactions newer than the saved block time. Opening an earlier year loads only that year.
+
+Other wallets of yours, for example one a bot uses, can be added in Settings. All wallets share one ledger: stock moved between them keeps its cost, and a sale uses only the stock of the wallet that sold. The global PnL is the total, with each wallet’s part below it.
 
 Stock that moves from one position to another keeps its original cost, and stock bought with USDC or SOL goes in at what it cost. Bought stock that never enters a position is not part of the profit. To set a position's cost by hand, use the form at the bottom of its page.
 

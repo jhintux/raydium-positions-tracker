@@ -5,11 +5,12 @@ import { Suspense } from "react";
 import { CostForm } from "@/components/cost-form";
 import { Money } from "@/components/money";
 import { statusLabel } from "@/lib/closing";
-import { loadCostOverride, loadCosts, loadFacts } from "@/lib/db";
+import { loadCostOverride, loadCosts, loadFacts, loadOtherWallets } from "@/lib/db";
 import { formatRaw, formatUsdc } from "@/lib/format";
 import { openedLabel, presentPosition } from "@/lib/present";
 import { requireSession } from "@/lib/session";
 import { refreshSolPrice } from "@/lib/sync";
+import { walletName } from "@/lib/wallets";
 
 export const instant = false;
 
@@ -31,6 +32,7 @@ async function PositionBody({ params }: { params: Promise<{ nft: string }> }) {
   if (!known) notFound();
   const costs = await loadCosts();
   const manual = await loadCostOverride(nft);
+  const wallet = walletName(facts.positions.get(nft)?.wallet, await loadOtherWallets());
   const position = presentPosition({ ...facts, costs }, nft, new Date());
   return (
     <article>
@@ -42,6 +44,7 @@ async function PositionBody({ params }: { params: Promise<{ nft: string }> }) {
           <h1 className="text-3xl tracking-tight">{position.pair}</h1>
           <p className="mt-1 text-muted">
             {openedLabel(position)} · {position.daysLabel}
+            {wallet ? ` · ${wallet}` : ""}
           </p>
         </div>
         <p className="text-3xl">

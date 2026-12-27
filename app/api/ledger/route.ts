@@ -1,6 +1,6 @@
 import { after } from "next/server";
 import { botKeyMatches } from "@/lib/auth";
-import { getSettings, listSyncYears, loadChecks, loadCosts, loadElsewhere, loadFacts, loadStockPlaces } from "@/lib/db";
+import { getSettings, listSyncYears, loadChecks, loadCosts, loadElsewhere, loadFacts, loadOtherWallets, loadStockPlaces } from "@/lib/db";
 import { exportLedger } from "@/lib/export";
 import { notesInUse } from "@/lib/places";
 import { presentPosition } from "@/lib/present";
@@ -31,6 +31,7 @@ export async function GET(request: Request) {
   return Response.json(
     exportLedger({
       wallet: settings.wallet,
+      others: await loadOtherWallets(),
       syncedAt: years[0] ? Math.floor(years[0].updatedAt / 1000) : null,
       positions: facts.positions.values(),
       costs,

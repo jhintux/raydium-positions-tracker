@@ -2,6 +2,7 @@ import type { PositionRecord } from "./db";
 import type { Lot } from "./ledger";
 import type { StockPlace } from "./places";
 import type { PoolMeta } from "./price";
+import type { Wallet } from "./wallets";
 import { unexplainedChecks, type HeldElsewhere, type LedgerCheck } from "./reconcile";
 
 type Profit = { nftMint: string; profitMicro: bigint | null };
@@ -9,6 +10,7 @@ type Profit = { nftMint: string; profitMicro: bigint | null };
 /** What the bot reads. Amounts are whole-number strings in each token's smallest unit; null means unknown, never zero. */
 export function exportLedger(input: {
   wallet: string;
+  others: Wallet[];
   syncedAt: number | null;
   positions: Iterable<PositionRecord>;
   costs: Map<string, bigint | null>;
@@ -21,11 +23,14 @@ export function exportLedger(input: {
 }) {
   const profits = new Map(input.profits.map((row) => [row.nftMint, row.profitMicro]));
   return {
+    /** The main wallet. Every row below names the wallet it is in. */
     wallet: input.wallet,
+    otherWallets: input.others,
     syncedAt: input.syncedAt,
     positions: [...input.positions].map((position) => {
       const pool = position.poolId ? input.pools.get(position.poolId) : undefined;
       return {
+        wallet: position.wallet ?? input.wallet,
         nftMint: position.nftMint,
         poolId: position.poolId,
         mint0: pool?.mint0 ?? null,
@@ -43,6 +48,7 @@ export function exportLedger(input: {
     unsoldLots: input.lots
       .filter((lot) => lot.remaining > 0n)
       .map((lot) => ({
+        wallet: lot.wallet ?? input.wallet,
         nftMint: lot.nftMint,
         mint: lot.mint,
         kind: lot.kind,
@@ -50,15 +56,15 @@ export function exportLedger(input: {
         costRemainingMicro: text(lot.costRemaining),
         receivedAt: lot.blockTime,
       })),
-    /** Bought stock in the wallet. `costMicro` covers `costedAmount`; the unsold lots above do not include it. */
-    boughtStock: input.places.filter((row) => row.place == null).map(placeRow),
-    /** Owned but not in the wallet, so it cannot be sold from there. Unsold lots can be part of it. */
+    /** Bought stock in a wallet. `costMicro` covers `costedAmount`; the unsold lots above do not include it. */
+    boughtStock: input.places.filter((row) => row.place == null).map((row) => ({ wallet: row.wallet ?? input.wallet, ...placeRow(row) })),
+    /** Owned but not in a wallet, so it cannot be sold from there. Unsold lots can be part of it. */
     heldElsewhere: [
       ...input.places.filter((row) => row.place != null).map((row) => ({ ...placeRow(row), place: row.place })),
       ...input.elsewhere.map((note) => ({ mint: note.mint, amount: note.amount.toString(), costedAmount: "0", costMicro: null, place: note.place })),
     ],
     differences: input.checks
-      ? unexplainedChecks(input.checks, input.elsewhere).map((check) => ({ ...check, expected: check.expected.toString(), actual: check.actual.toString() }))
+      ? unexplainedChecks(input.checks, input.elsewhere).map((check) => ({ ...check, wallet: check.wallet ?? input.wallet, expected: check.expected.toString(), actual: check.actual.toString() }))
       : null,
   };
 }

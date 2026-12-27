@@ -9,6 +9,8 @@ import {
 } from "./decode";
 
 export type ParsedEvent = {
+  /** Which of your wallets did it. Absent for the main one. */
+  wallet?: string;
   signature: string;
   slot: number;
   txIndex: number;

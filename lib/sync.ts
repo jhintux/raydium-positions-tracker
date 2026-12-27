@@ -7,10 +7,13 @@ import {
   getSettings,
   getSyncYear,
   loadCostOverrides,
+  loadOtherWallets,
   loadPlaceNames,
   loadPools,
   loadSolPrices,
+  loadWalletYear,
   markMissingClosed,
+  markWalletYear,
   markYear,
   positionCosts,
   replaceDerived,
@@ -24,11 +27,11 @@ import { fetchYear, solanaRpcUrl } from "./helius";
 import { buildLedger, linkEvents, salesForTransactions, solMinutes, stockActivity, stockMintsOf } from "./ledger";
 import { refreshOpenPositions } from "./live";
 import { parseTransaction, type ParsedEvent } from "./parse";
-import { addressMoves, nameMoves, stockPlaces } from "./places";
+import { addressMoves, nameMoves, ownTransfers, stockPlaces } from "./places";
 import { fetchPoolAccounts, fetchPoolNames, mergePool, rpcConnection } from "./pools";
 import type { PoolMeta } from "./price";
 import { fetchSolPrice, isSol, latestSolPrice, minuteOf, type SolPrices } from "./sol";
-import { missingHoldings, unexplainedTransactions } from "./reconcile";
+import { missingHoldings, unexplainedTransactions, type LedgerCheck } from "./reconcile";
 import { limaParts, syncIsDue, yearIsFinal, yearStart, yearWindow } from "./time";
 
 export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boolean } = {}) {
@@ -39,18 +42,29 @@ export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boole
   const currentYear = limaParts(now).year;
   if (year > currentYear) throw new Error("That year has not started.");
   const existing = await getSyncYear(year);
-  if (existing && year < currentYear && yearIsFinal(year, existing.updatedAt)) {
+  const others: { address: string; saved: Awaited<ReturnType<typeof loadWalletYear>> }[] = [];
+  for (const { address } of await loadOtherWallets()) others.push({ address, saved: await loadWalletYear(address, year) });
+  const final = (saved: { updatedAt: number } | null) => saved != null && year < currentYear && yearIsFinal(year, saved.updatedAt);
+  if (existing && final(existing) && others.every((other) => final(other.saved))) {
     return { year, fetched: 0, stored: existing.txCount, message: `${year} is already saved.` };
   }
 
   console.info(`[sync] ${year} starting`, { newestStored: existing?.newestBlockTime ?? null });
   const rows = await fetchYear(settings.wallet, year, existing?.newestBlockTime ?? null);
-  console.info(`[sync] ${year} fetched ${rows.length} transactions`);
+  const otherRows: typeof rows = [];
+  const newestOfOthers = new Map<string, number | null>();
+  for (const { address, saved } of others) {
+    const found = await fetchYear(address, year, saved?.newestBlockTime ?? null);
+    newestOfOthers.set(address, found.reduce<number | null>((latest, row) => (row.blockTime != null && row.blockTime > (latest ?? 0) ? row.blockTime : latest), saved?.newestBlockTime ?? null));
+    otherRows.push(...found);
+  }
+  console.info(`[sync] ${year} fetched ${rows.length + otherRows.length} transactions`);
   const window = yearWindow(year, now);
   const yearEnd = yearStart(year + 1);
   const storedBefore = await countTransactions(window.gte, yearEnd);
   let newest = existing?.newestBlockTime ?? null;
-  for (const row of rows) {
+  const mine = new Set(rows);
+  for (const row of [...rows, ...otherRows]) {
     const signature = row.signature ?? row.transaction?.signatures?.[0];
     if (!signature || row.blockTime == null || row.meta?.err) continue;
     if (row.slot == null) console.error("[sync] transaction is missing slot", signature);
@@ -61,22 +75,27 @@ export async function syncYear(year: number, options: { rebuildOnlyIfNew?: boole
       blockTime: row.blockTime,
       raw: JSON.stringify(row),
     });
-    if (newest == null || row.blockTime > newest) newest = row.blockTime;
+    if (mine.has(row) && (newest == null || row.blockTime > newest)) newest = row.blockTime;
   }
 
   const stored = await countTransactions(window.gte, yearEnd);
   // existing.txCount is what the last finished rebuild covered; a mismatch means that rebuild never completed.
-  if (options.rebuildOnlyIfNew && stored === storedBefore && stored === existing?.txCount) {
+  const mark = async () => {
     await markYear(year, newest, stored);
-    return { year, fetched: rows.length, stored, message: `${year} is up to date.` };
+    for (const [address, latest] of newestOfOthers) await markWalletYear(address, year, latest);
+  };
+  const fetched = rows.length + otherRows.length;
+  if (options.rebuildOnlyIfNew && stored === storedBefore && stored === existing?.txCount && others.every((other) => other.saved)) {
+    await mark();
+    return { year, fetched, stored, message: `${year} is up to date.` };
   }
   // Marked only after the rebuild, so a failed rebuild is retried by the next sync.
   const rebuilt = await rebuild(settings.wallet);
-  await markYear(year, newest, stored);
-  const message = rows.length === 0
+  await mark();
+  const message = fetched === 0
     ? `${year} is up to date. ${rebuilt}`
-    : `Saved ${rows.length.toLocaleString("en-US")} transactions for ${year}. ${rebuilt}`;
-  return { year, fetched: rows.length, stored, message };
+    : `Saved ${fetched.toLocaleString("en-US")} transactions for ${year}. ${rebuilt}`;
+  return { year, fetched, stored, message };
 }
 
 /** Recalculates the ledger from saved transactions, without fetching new ones. */
@@ -86,8 +105,10 @@ export async function rebuildSaved() {
   return rebuild(wallet);
 }
 
-async function rebuild(wallet: string) {
+async function rebuild(main: string) {
+  const others = (await loadOtherWallets()).map((row) => row.address);
   const groups: {
+    wallet?: string;
     events: ParsedEvent[];
     deltas: { mint: string; delta: bigint; decimals: number }[];
     sol: bigint;
@@ -101,10 +122,16 @@ async function rebuild(wallet: string) {
   }[] = [];
   const decimals = new Map<string, number>([[USDC_MINT, 6]]);
   for (const row of await eachRawTransaction()) {
-    const parsed = parseTransaction(JSON.parse(String(row.raw_json)), wallet);
-    if (!parsed) continue;
-    for (const delta of parsed.deltas) decimals.set(delta.mint, delta.decimals);
-    groups.push(parsed);
+    const text = String(row.raw_json);
+    const raw: unknown = JSON.parse(text);
+    // A transfer between two of your wallets is read once from each side.
+    for (const address of [main, ...others]) {
+      const parsed = text.includes(address) ? parseTransaction(raw, address) : null;
+      if (!parsed) continue;
+      for (const delta of parsed.deltas) decimals.set(delta.mint, delta.decimals);
+      const wallet = address === main ? undefined : address;
+      groups.push({ ...parsed, wallet, events: parsed.events.map((event) => ({ ...event, wallet })) });
+    }
   }
 
   const discovered = new Map<string, PoolMeta>();
@@ -140,7 +167,8 @@ async function rebuild(wallet: string) {
   const stockMints = stockMintsOf(pools.values());
   const { prices, missing } = await solPricesFor(solMinutes(groups, pools, stockMints));
   const sales = salesForTransactions(groups, pools, stockMints, prices);
-  const { buys, moves } = stockActivity(groups, pools, stockMints, prices);
+  const { buys, moves: allMoves } = stockActivity(groups, pools, stockMints, prices);
+  const moves = ownTransfers(allMoves, main, others);
   const namedMoves = nameMoves(moves, await loadPlaceNames());
   const { held, ...ledger } = buildLedger(events, sales, pools, await loadCostOverrides(), prices, { buys, moves: namedMoves });
   await replaceDerived({ ...ledger, events });
@@ -149,16 +177,36 @@ async function rebuild(wallet: string) {
 
   let liveNote = "Live positions were not refreshed.";
   try {
-    const live = await refreshOpenPositions(wallet);
+    const checks: LedgerCheck[] = unexplainedTransactions(groups, pools);
+    const live = await readWallets([main, ...others]);
+    for (const [address, balances] of live.balances) {
+      const wallet = address === main ? undefined : address;
+      const here = held.filter((lot) => !lot.place && lot.wallet === wallet);
+      checks.push(...missingHoldings(here, balances, pools, currentSolPrice(prices)).map((check) => (wallet ? { ...check, wallet } : check)));
+    }
     await savePools(live.pools.map((pool) => mergePool(pool.id, pool, names.get(pool.id), pools.get(pool.id))));
     await markMissingClosed(live.heldMints);
-    await saveChecks([...unexplainedTransactions(groups, pools), ...missingHoldings(held.filter((lot) => !lot.place), live.balances, pools, currentSolPrice(prices))]);
+    await saveChecks(checks);
     liveNote = `${live.pools.length.toLocaleString("en-US")} open pool prices refreshed.`;
   } catch (error) {
     console.error("[sync] live positions failed", error);
     liveNote = "History was saved, but live position accounts could not be read.";
   }
   return missing > 0 ? `${liveNote} ${missing.toLocaleString("en-US")} SOL prices are missing, so profits that need them stay unknown until the next sync.` : liveNote;
+}
+
+/** The open positions and balances of every wallet. All must be read, or a position in the missing one would look closed. */
+async function readWallets(addresses: string[]) {
+  const heldMints: string[] = [];
+  const balances = new Map<string, Map<string, bigint>>();
+  const pools = new Map<string, PoolMeta>();
+  for (const address of addresses) {
+    const live = await refreshOpenPositions(address);
+    heldMints.push(...live.heldMints);
+    balances.set(address, live.balances);
+    for (const pool of live.pools) pools.set(pool.id, pool);
+  }
+  return { heldMints, balances, pools: [...pools.values()] };
 }
 
 /** Each past minute is asked for once and then read from the database. */
@@ -239,7 +287,8 @@ export async function refreshPricesIfStale() {
   if (fresh === open) return 0;
   const stale = await loadPools();
   try {
-    const live = await withTimeout(refreshOpenPositions(settings.wallet), 20_000, "Live position read timed out.");
+    const others = (await loadOtherWallets()).map((row) => row.address);
+    const live = await withTimeout(readWallets([settings.wallet, ...others]), 20_000, "Live position read timed out.");
     const names = await withTimeout(fetchPoolNames(live.pools.map((pool) => pool.id)), 20_000, "Pool name read timed out.");
     await savePools(live.pools.map((pool) => mergePool(pool.id, pool, names.get(pool.id), stale.get(pool.id))));
     return await markMissingClosed(live.heldMints);

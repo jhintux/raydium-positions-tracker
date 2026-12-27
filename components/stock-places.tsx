@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { PlaceNameForm, RemovePlaceName } from "@/components/place-name";
 import { formatRaw, formatUsdc, shortAddress } from "@/lib/format";
 import { unnamedAddresses, type StockMove, type StockPlace } from "@/lib/places";
@@ -38,7 +39,11 @@ export function StockPlaces({ places, moves, names }: { places: StockPlace[] | n
             <a className="underline" href={`https://solscan.io/account/${address}`} target="_blank" rel="noreferrer">
               {shortAddress(address)}
             </a>
-            ? If it is yours, give it a name.
+            ? If it is yours, give it a name. If it has Raydium positions of its own, add it in{" "}
+            <Link className="underline" href="/settings">
+              Settings
+            </Link>{" "}
+            instead.
           </p>
           <ul className="mt-1 text-muted">
             {list.map((move) => (

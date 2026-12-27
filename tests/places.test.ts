@@ -137,8 +137,8 @@ it("a hand-written note is used only while the wallet check misses that stock", 
 
 it("the bot sees bought stock with its cost, apart from stock that is away", () => {
   const { places } = build([buy(1, 10n, 30n), tx(2, -4n * SHARE, 0n, { place: "Nest" })]);
-  const read = exportLedger({ wallet: "w", syncedAt: 1, positions: [], costs: new Map(), profits: [], lots: [], pools, checks: [], elsewhere: [], places });
-  assert.deepEqual(read.boughtStock, [{ mint: STOCK, amount: "6000000", costedAmount: "6000000", costMicro: "18000000" }]);
+  const read = exportLedger({ wallet: "w", others: [], syncedAt: 1, positions: [], costs: new Map(), profits: [], lots: [], pools, checks: [], elsewhere: [], places });
+  assert.deepEqual(read.boughtStock, [{ wallet: "w", mint: STOCK, amount: "6000000", costedAmount: "6000000", costMicro: "18000000" }]);
   assert.deepEqual(read.heldElsewhere, [{ mint: STOCK, amount: "4000000", costedAmount: "4000000", costMicro: "12000000", place: "Nest" }]);
 });
 
